@@ -21,6 +21,7 @@ export class AccountStore {
     await this.db.execute('CREATE TABLE IF NOT EXISTS github_setup (hash TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, token TEXT, login TEXT, code_hash TEXT, attempts INTEGER NOT NULL DEFAULT 0)');
     await this.db.execute('CREATE TABLE IF NOT EXISTS pending_fixes (number TEXT PRIMARY KEY, id TEXT NOT NULL, repo TEXT NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL, summary TEXT NOT NULL, notes TEXT NOT NULL, titles TEXT NOT NULL, expires INTEGER NOT NULL)');
     await this.db.execute({ sql: 'DELETE FROM pending_fixes WHERE expires <= ?', args: [Date.now()] });
+    await this.db.execute('CREATE TABLE IF NOT EXISTS repo_watches (repo TEXT PRIMARY KEY, number TEXT NOT NULL, hook_id INTEGER NOT NULL, secret TEXT NOT NULL, created INTEGER NOT NULL)');
   }
 
   private encrypt(value: string): string {
@@ -119,6 +120,7 @@ export class AccountStore {
       { sql: 'DELETE FROM github_tokens WHERE number = ?', args: [number] },
       { sql: 'DELETE FROM github_setup WHERE number = ?', args: [number] },
       { sql: 'DELETE FROM pending_fixes WHERE number = ?', args: [number] },
+      { sql: 'DELETE FROM repo_watches WHERE number = ?', args: [number] },
     ], 'write');
   }
 
@@ -244,6 +246,29 @@ export class AccountStore {
 
   async markHandled(id: string): Promise<void> {
     await this.db.execute({ sql: 'INSERT OR IGNORE INTO handled_messages VALUES (?, ?)', args: [id, Date.now()] });
+  }
+
+  async addWatch(number: string, repo: string, hookId: number, secret: string): Promise<void> {
+    await this.db.execute({
+      sql: 'INSERT INTO repo_watches VALUES (?, ?, ?, ?, ?) ON CONFLICT(repo) DO UPDATE SET number = excluded.number, hook_id = excluded.hook_id, secret = excluded.secret, created = excluded.created',
+      args: [repo.toLowerCase(), number, hookId, this.encrypt(secret), Date.now()],
+    });
+  }
+
+  async getWatch(repo: string): Promise<{ repo: string; number: string; hookId: number; secret: string } | null> {
+    const result = await this.db.execute({ sql: 'SELECT * FROM repo_watches WHERE repo = ?', args: [repo.toLowerCase()] });
+    const row = result.rows[0];
+    return row ? { repo: String(row.repo), number: String(row.number), hookId: Number(row.hook_id), secret: this.decrypt(String(row.secret)) } : null;
+  }
+
+  async listWatches(number: string): Promise<{ repo: string; hookId: number; created: number }[]> {
+    const result = await this.db.execute({ sql: 'SELECT repo, hook_id, created FROM repo_watches WHERE number = ? ORDER BY repo', args: [number] });
+    return result.rows.map(row => ({ repo: String(row.repo), hookId: Number(row.hook_id), created: Number(row.created) }));
+  }
+
+  async removeWatch(number: string, repo: string): Promise<boolean> {
+    const result = await this.db.execute({ sql: 'DELETE FROM repo_watches WHERE repo = ? AND number = ?', args: [repo.toLowerCase(), number] });
+    return result.rowsAffected > 0;
   }
 
   async close(): Promise<void> { this.db.close(); }

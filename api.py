@@ -42,6 +42,27 @@ class GitHubPullRequest(GitHubAuth):
     number: int
 
 
+class GitHubCompareRequest(GitHubAuth):
+    repo: str
+    base: str
+    head: str
+
+
+class GitHubReviewPost(GitHubAuth):
+    repo: str
+    number: int
+    commit_id: str = ""
+    body: str
+    comments: list[dict] = []
+
+
+class GitHubHookRequest(GitHubAuth):
+    repo: str
+    url: str = ""
+    secret: str = ""
+    hook_id: int = 0
+
+
 class GitHubFixRequest(GitHubAuth):
     repo: str
     path: str
@@ -214,6 +235,36 @@ def create_app(registry: SourceRegistry, store: NewsStore, token: str, code_stor
         result = github_call(GitHub(request.token).pull, request.repo, request.number)
         LOGGER.info("github.pull files=%d", len(result["files"]))
         return result
+
+    @app.post("/github/compare", dependencies=[Depends(authorized)])
+    def github_compare(request: GitHubCompareRequest) -> dict:
+        return {"files": github_call(GitHub(request.token).compare_files, request.repo, request.base, request.head)}
+
+    @app.post("/github/reviews", dependencies=[Depends(authorized)])
+    def github_reviews(request: GitHubPullRequest) -> dict:
+        return {"bodies": github_call(GitHub(request.token).review_bodies, request.repo, request.number)}
+
+    @app.post("/github/review/post", dependencies=[Depends(authorized)])
+    def github_review_post(request: GitHubReviewPost) -> dict:
+        if not request.token.strip():
+            raise HTTPException(400, "Link GitHub with /github before posting reviews.")
+        result = github_call(GitHub(request.token).post_review, request.repo, request.number, request.commit_id, request.body, request.comments)
+        LOGGER.info("github.review_posted inline=%d", result["inline"])
+        return result
+
+    @app.post("/github/hook", dependencies=[Depends(authorized)])
+    def github_hook(request: GitHubHookRequest) -> dict:
+        if not request.token.strip() or not request.url.startswith("https://") or len(request.secret) < 32:
+            raise HTTPException(400, "Link GitHub with /github and use an HTTPS webhook URL.")
+        result = github_call(GitHub(request.token).create_hook, request.repo, request.url, request.secret)
+        LOGGER.info("github.hook_created")
+        return result
+
+    @app.post("/github/hook/delete", dependencies=[Depends(authorized)])
+    def github_hook_delete(request: GitHubHookRequest) -> dict:
+        if not request.token.strip() or not request.hook_id:
+            raise HTTPException(400, "Missing token or hook id.")
+        return github_call(GitHub(request.token).delete_hook, request.repo, request.hook_id)
 
     @app.post("/github/fix-pr", dependencies=[Depends(authorized)])
     def github_fix_pr(request: GitHubFixRequest) -> dict:

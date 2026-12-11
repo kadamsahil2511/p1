@@ -28,7 +28,7 @@ def request_api(method: str, path: str, payload: dict | None = None):
             headers={"Authorization": f"Bearer {os.getenv('P1_API_TOKEN', '')}"},
             json=payload if method == "POST" else None,
             params=payload if method == "GET" else None,
-            timeout=120 if path in ("/refresh", "/github/fix-pr") else 30,
+            timeout=120 if path in ("/refresh", "/github/fix-pr", "/github/review/post") else 30,
         )
     except requests.RequestException as error:
         raise RuntimeError(f"P1 API unavailable: {error}") from error
@@ -117,6 +117,36 @@ def github_open_fix_pr(repo: str, path: str, content: str, branch: str, message:
 def github_user(token: str) -> str:
     """Check a GitHub token and return the login it belongs to."""
     return json.dumps(request_api("POST", "/github/user", {"token": token}))
+
+
+@mcp.tool()
+def github_compare_files(repo: str, base: str, head: str, token: str = "") -> str:
+    """List files changed between two commits, used for incremental pull request reviews."""
+    return json.dumps(request_api("POST", "/github/compare", {"repo": repo, "base": base, "head": head, "token": token}))
+
+
+@mcp.tool()
+def github_review_bodies(repo: str, number: int, token: str = "") -> str:
+    """List existing review bodies on a pull request, used to skip commits already reviewed."""
+    return json.dumps(request_api("POST", "/github/reviews", {"repo": repo, "number": number, "token": token}))
+
+
+@mcp.tool()
+def github_post_review(repo: str, number: int, body: str, comments: list[dict], commit_id: str = "", token: str = "") -> str:
+    """Post one COMMENT review with inline comments on a pull request. Never approves or requests changes."""
+    return json.dumps(request_api("POST", "/github/review/post", {"repo": repo, "number": number, "commit_id": commit_id, "body": body, "comments": comments, "token": token}))
+
+
+@mcp.tool()
+def github_create_hook(repo: str, url: str, secret: str, token: str) -> str:
+    """Create a pull_request webhook on a repository for automatic reviews."""
+    return json.dumps(request_api("POST", "/github/hook", {"repo": repo, "url": url, "secret": secret, "token": token}))
+
+
+@mcp.tool()
+def github_delete_hook(repo: str, hook_id: int, token: str) -> str:
+    """Delete a CodeGenius webhook from a repository."""
+    return json.dumps(request_api("POST", "/github/hook/delete", {"repo": repo, "hook_id": hook_id, "token": token}))
 
 
 if __name__ == "__main__":

@@ -138,3 +138,31 @@ def test_mcp_github_tools_call_private_api():
     with patch("mcp_server.requests.request", return_value=Mock(status_code=200, json=lambda: {"url": "u"})) as send:
         github_open_fix_pr("octo/demo", "a.py", "x", "codegenius/fix-abcd", "m", "t", token="tok")
     assert send.call_args.kwargs["timeout"] == 120
+
+
+def test_post_review_is_comment_only_and_falls_back_without_inline_comments():
+    calls = [reply(422, {"message": "Unprocessable Entity"}), reply(200, {"id": 5, "html_url": "https://github.com/o/r/pull/1#review-5"})]
+    with patch("github_client.requests.request", side_effect=calls) as send:
+        result = GitHub("tok").post_review("o/r", 1, "abc", "summary", [{"path": "a.py", "line": 3, "body": "x"}])
+    first, second = send.call_args_list
+    assert first.kwargs["json"]["event"] == "COMMENT" and first.kwargs["json"]["comments"][0]["side"] == "RIGHT"
+    assert second.kwargs["json"]["comments"] == [] and result["inline"] == 0
+    assert all(call.kwargs["json"]["event"] == "COMMENT" for call in send.call_args_list)
+
+
+def test_hooks_compare_and_review_bodies():
+    with patch("github_client.requests.request", return_value=reply(201, {"id": 77})) as send:
+        assert GitHub("tok").create_hook("o/r", "https://example.com/github/webhook", "s" * 64)["id"] == 77
+    config = send.call_args.kwargs["json"]
+    assert config["events"] == ["pull_request"] and config["config"]["secret"] == "s" * 64
+    with patch("github_client.requests.request", return_value=reply(403, {"message": "Resource not accessible by personal access token"})):
+        with pytest.raises(GitHubError, match="Webhooks"):
+            GitHub("tok").create_hook("o/r", "https://example.com/github/webhook", "s" * 64)
+    with patch("github_client.requests.request", return_value=reply(404, {"message": "Not Found"})):
+        assert GitHub("tok").delete_hook("o/r", 77) == {"deleted": True}
+    with patch("github_client.requests.request", return_value=reply(200, {"files": [{"filename": "a.py"}, {"x": 1}]})):
+        assert GitHub("tok").compare_files("o/r", "a" * 40, "b" * 40) == ["a.py"]
+    with pytest.raises(GitHubError):
+        GitHub("tok").compare_files("o/r", "main", "b" * 40)
+    with patch("github_client.requests.request", return_value=reply(200, [{"body": "one"}, {"body": None}])):
+        assert GitHub().review_bodies("o/r", 1) == ["one", ""]

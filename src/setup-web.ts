@@ -46,7 +46,7 @@ export async function handleSetup(
       return true;
     }
     if (request.method !== 'POST' || !request.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) { reply(response, 405, '<h1>Request not supported</h1>'); return true; }
-    if (request.headers.origin && request.headers.origin !== process.env.SETUP_BASE_URL) { reply(response, 403, '<h1>Wrong origin</h1>'); return true; }
+    if (request.headers.origin && request.headers.origin !== "null" && request.headers.origin.replace(/\/$/, "") !== String(process.env.SETUP_BASE_URL).replace(/\/$/, "")) { reply(response, 403, '<h1>Wrong origin</h1>'); return true; }
     let raw = '';
     for await (const chunk of request) { raw += chunk; if (raw.length > 8192) { reply(response, 413, '<h1>Form too large</h1>'); return true; } }
     const values = new URLSearchParams(raw);
@@ -104,7 +104,7 @@ export async function handleGithubSetup(
       return true;
     }
     if (request.method !== 'POST' || !request.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) { reply(response, 405, '<h1>Request not supported</h1>'); return true; }
-    if (request.headers.origin && request.headers.origin !== process.env.SETUP_BASE_URL) { reply(response, 403, '<h1>Wrong origin</h1>'); return true; }
+    if (request.headers.origin && request.headers.origin !== "null" && request.headers.origin.replace(/\/$/, "") !== String(process.env.SETUP_BASE_URL).replace(/\/$/, "")) { reply(response, 403, '<h1>Wrong origin</h1>'); return true; }
     let raw = '';
     for await (const chunk of request) { raw += chunk; if (raw.length > 8192) { reply(response, 413, '<h1>Form too large</h1>'); return true; } }
     const pat = (new URLSearchParams(raw).get('pat') ?? '').trim();

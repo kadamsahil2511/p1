@@ -801,3 +801,23 @@ Security model:
 - **Human approval.** Nothing is written until the user replies `/apply`. Pending fixes live in memory for 15 minutes and are lost on restart.
 - **PR-only writes.** Fixes go to a new `codegenius/fix-*` branch and a pull request. P1 never commits to the default branch, force-pushes or merges.
 - **Private calls.** GitHub requests run in the private P1 API (`/github/read`, `/github/pull`, `/github/fix-pr`, `/github/user`) behind the API token and are exposed through matching MCP tools. Logs record outcomes only, never tokens or file contents.
+
+## Automatic pull request review
+
+CodeGenius can watch a repository and review every pull request automatically, the way a review bot does. Each P1 account watches repos with its own GitHub token and Groq key.
+
+Commands (plain chat works too, for example "watch my repo owner/repo", "what repos are you watching", "stop watching it" or "review this PR <link>"):
+
+- `/watch owner/repo` creates a `pull_request` webhook on the repo pointing at `https://setup.p1.kadamsahil.com/github/webhook`, with a random per-repo secret. The repo, WhatsApp number, hook id and the encrypted secret are stored in `accounts.db` (`repo_watches`). The token needs **Webhooks: read and write** in addition to Contents and Pull requests.
+- `/unwatch owner/repo` deletes the webhook and the row. `/watching` lists watched repos.
+- `/prreview <PR link>` runs the same review on demand and posts it. Add `force` to review a commit that was already reviewed.
+
+How a review runs:
+
+1. **Webhook.** `POST /github/webhook` reads the raw body, looks up the repo's secret and checks `X-Hub-Signature-256` with a constant-time HMAC SHA-256 compare. Bad or unknown signatures get 401. `ping` gets 200. `pull_request` events with action `opened`, `synchronize` or `reopened` get 202 straight away and the review runs in the background.
+2. **Queue and dedupe.** Reviews run one at a time. Each job is keyed by repo, PR and head sha, so repeated deliveries are dropped. Every posted review ends with a hidden `<!-- codegenius-review sha=... -->` marker, so the same commit is never reviewed twice even after a restart.
+3. **Incremental.** For `synchronize`, the files changed between the previous and the new head (compare API) are reviewed; otherwise all changed files are reviewed, up to 10 files and 6,000 characters of patch each.
+4. **Retrieve and generate.** For each file the patch is annotated with new-file line numbers, the top guidelines are retrieved from the `codegenius` Qdrant collection, and the model returns strict JSON findings: path, line, severity, title, explanation and suggestion. Unparseable replies become summary notes.
+5. **Validate.** Every finding's line is checked against the added and context lines on the right side of that file's diff. Valid findings become inline comments; the rest move to the summary.
+6. **Post.** One review is posted with `event: COMMENT`, inline comments and a summary body with a findings table by severity, files reviewed, retrieved guidelines and the marker. Token patterns are redacted from everything posted. CodeGenius never approves, requests changes or merges. If GitHub rejects an inline position, the review is posted as summary only.
+7. **WhatsApp.** The watcher gets the review itself: PR title and link, counts by severity, and each issue as file:line, severity, title and a one-line fix, split into WhatsApp-sized messages.

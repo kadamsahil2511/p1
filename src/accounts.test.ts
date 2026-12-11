@@ -137,3 +137,20 @@ test('pending fixes survive a restart until they expire and stay encrypted', asy
     await revived.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('repo watches keep webhook secrets encrypted and belong to one number', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'p1-watch-'));
+  try {
+    const path = join(dir, 'accounts.db');
+    const store = new AccountStore(path, randomBytes(32).toString('base64'));
+    await store.init();
+    await store.addWatch('919876543210', 'Octo/Demo', 42, 'hook-secret-value-0123456789abcdef');
+    assert.deepEqual(await store.getWatch('octo/demo'), { repo: 'octo/demo', number: '919876543210', hookId: 42, secret: 'hook-secret-value-0123456789abcdef' });
+    assert.deepEqual((await store.listWatches('919876543210')).map(item => item.repo), ['octo/demo']);
+    assert.doesNotMatch(await readFile(path, 'utf8'), /hook-secret-value/);
+    assert.equal(await store.removeWatch('919876543211', 'octo/demo'), false);
+    assert.equal(await store.removeWatch('919876543210', 'octo/demo'), true);
+    assert.equal(await store.getWatch('octo/demo'), null);
+    await store.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

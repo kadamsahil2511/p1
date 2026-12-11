@@ -127,7 +127,63 @@ class GitHub:
             patch = (item.get("patch") or "")[:max(0, budget)]
             budget -= len(patch)
             changed.append({"filename": item.get("filename"), "status": item.get("status"), "additions": item.get("additions", 0), "deletions": item.get("deletions", 0), "patch": patch})
-        return {"repo": repo, "number": int(number), "title": pr.get("title", ""), "url": pr.get("html_url", ""), "state": pr.get("state", ""), "files": changed, "truncated": budget <= 0}
+        head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+        return {"repo": repo, "number": int(number), "title": pr.get("title", ""), "url": pr.get("html_url", ""), "state": pr.get("state", ""),
+                "head_sha": head.get("sha", "") if isinstance(head.get("sha"), str) else "", "files": changed, "truncated": budget <= 0}
+
+    def compare_files(self, repo: str, base: str, head: str) -> list[str]:
+        repo = check_repo(repo)
+        if not re.fullmatch(r"[0-9a-f]{7,40}", base or "") or not re.fullmatch(r"[0-9a-f]{7,40}", head or ""):
+            raise GitHubError(400, "Invalid commit range.")
+        body = self.request("GET", f"/repos/{repo}/compare/{base}...{head}")
+        files = body.get("files") if isinstance(body, dict) else None
+        return [item.get("filename") for item in files or [] if isinstance(item, dict) and isinstance(item.get("filename"), str)]
+
+    def review_bodies(self, repo: str, number: int) -> list[str]:
+        repo = check_repo(repo)
+        reviews = self.request("GET", f"/repos/{repo}/pulls/{int(number)}/reviews", params={"per_page": 100})
+        return [item.get("body") or "" for item in reviews if isinstance(item, dict)] if isinstance(reviews, list) else []
+
+    def post_review(self, repo: str, number: int, commit_id: str, body: str, comments: list[dict]) -> dict:
+        repo = check_repo(repo)
+        clean = [{"path": str(item["path"]), "line": int(item["line"]), "side": "RIGHT", "body": str(item["body"])[:6000]} for item in comments[:50]]
+        payload = {"event": "COMMENT", "body": body[:60000], "comments": clean}
+        if commit_id:
+            payload["commit_id"] = commit_id
+        try:
+            review = self.request("POST", f"/repos/{repo}/pulls/{int(number)}/reviews", json=payload)
+        except GitHubError as error:
+            if error.status != 422 or not clean:
+                raise
+            # GitHub rejects the whole review if one inline position is stale; fall back to summary only.
+            fallback = {**payload, "comments": [], "body": (body + "\n\n_Inline comments could not be placed on this diff; see the findings table above._")[:60000]}
+            review = self.request("POST", f"/repos/{repo}/pulls/{int(number)}/reviews", json=fallback)
+            clean = []
+        return {"id": review.get("id"), "url": review.get("html_url", ""), "inline": len(clean)}
+
+    def create_hook(self, repo: str, url: str, secret: str) -> dict:
+        repo = check_repo(repo)
+        try:
+            hook = self.request("POST", f"/repos/{repo}/hooks", json={
+                "name": "web", "active": True, "events": ["pull_request"],
+                "config": {"url": url, "content_type": "json", "secret": secret, "insecure_ssl": "0"},
+            })
+        except GitHubError as error:
+            if error.status in (403, 404):
+                raise GitHubError(403, "GitHub refused to create the webhook. Give the token Webhooks: read and write (and admin access to the repo), then try again.", error.detail) from error
+            if error.status == 422 and "already exists" in error.detail.lower():
+                raise GitHubError(409, "A webhook for this URL already exists on the repo. Remove it in GitHub settings, then /watch again.", error.detail) from error
+            raise
+        return {"id": hook.get("id"), "url": url}
+
+    def delete_hook(self, repo: str, hook_id: int) -> dict:
+        repo = check_repo(repo)
+        try:
+            self.request("DELETE", f"/repos/{repo}/hooks/{int(hook_id)}")
+        except GitHubError as error:
+            if error.status != 404:
+                raise
+        return {"deleted": True}
 
     def open_fix_pr(self, repo: str, path: str, content: str, branch: str, message: str, title: str, body: str) -> dict:
         repo, path = check_repo(repo), clean_path(path)
