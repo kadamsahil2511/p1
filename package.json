@@ -1,0 +1,13 @@
+{
+  "name": "p1",
+  "private": true,
+  "scripts": {
+    "start": "./run.sh",
+    "check": "npm --prefix apps/bot run check",
+    "test": "npm run test:bot && npm run test:api",
+    "test:bot": "npm --prefix apps/bot test",
+    "test:api": "sh -c 'PY=.venv/bin/python; [ -x \"$PY\" ] || PY=python3; \"$PY\" -m pytest -q apps/api/tests'",
+    "test:unit": "npm --prefix apps/bot run test:unit && sh -c 'PY=.venv/bin/python; [ -x \"$PY\" ] || PY=python3; \"$PY\" -m pytest -q apps/api/tests/unit'",
+    "test:integration": "npm --prefix apps/bot run test:integration && sh -c 'PY=.venv/bin/python; [ -x \"$PY\" ] || PY=python3; \"$PY\" -m pytest -q apps/api/tests/integration'"
+  }
+}

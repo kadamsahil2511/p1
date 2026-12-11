@@ -7,6 +7,12 @@ services:
     environment:
       HOST: 0.0.0.0
       DATA_DIR: /app/data
+      P1_DATA_DIR: /app/data
+      P1_ENV_FILE: /app/.env
+      P1_MCP_SERVER: /app/apps/api/mcp_server.py
+      P1_KB_PATH: /app/apps/api/data/codegenius_kb.json
+      P1_DEFAULT_SOURCES: /app/apps/api/data/default_sources.json
+      PYTHONPATH: /app/apps/api
       PYTHON_BIN: /opt/venv/bin/python
       P1_API_URL: http://127.0.0.1:8765
       EVOLUTION_API_URL: http://evolution:8080
