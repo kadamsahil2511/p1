@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  MINUTE_TOKEN_BUDGET, REQUEST_TOO_LARGE, TOOL_RESULT_TOKENS, TOOL_TRUNCATED_NOTE, TOOL_TURN_TOKENS,
+  FAILED_REPLY, MINUTE_TOKEN_BUDGET, STEP_INPUT_CAP, TOOL_RESULT_TOKENS, TOOL_TRUNCATED_NOTE, TOOL_TURN_TOKENS,
+  allowStep, isSchemaError, remainingTokens,
   TokenMinuteBudget, ToolOutputBudget, capToolResults, estimateTokens, fitChunks, isRequestTooLarge,
   retryAfterSeconds, runSizedAnswer, trimPromptForBudget,
 } from './chat-budget.js';
@@ -52,7 +53,7 @@ test('a 413 retries once with the read bundle and no history, then a fallback mo
       throw tooBig;
     },
   });
-  assert.equal(again, REQUEST_TOO_LARGE);
+  assert.equal(again, FAILED_REPLY);
   assert.deepEqual(failed, ['qwen/qwen3.8-27b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']);
 });
 
@@ -197,4 +198,58 @@ test('a long diff is split so each review call stays under 5000 tokens', () => {
   assert.ok(prompts.length > 1);
   for (const prompt of prompts) assert.ok(estimateTokens(prompt) <= 5000, String(estimateTokens(prompt)));
   assert.equal(prompts.join('\n').split('customer-record').length - 1, 500);
+});
+
+test('a request Groq would count near 7000 is shrunk before it is sent', async () => {
+  const calls: { memory: boolean; historyLimit: number; tools?: Record<string, unknown> }[] = [];
+  const text = await runSizedAnswer({
+    primaryKey: 'primary',
+    model: 'qwen/qwen3.8-27b',
+    fallbackModels: ['openai/gpt-oss-20b'],
+    historyLimit: 800,
+    tools: { github_list_prs: {}, github_issue_get: {} },
+    readTools: { github_list_prs: {} },
+    estimate: ({ memory, tools }) => (memory ? 3727 : 900) + (tools && Object.keys(tools).length > 1 ? 3727 : 0),
+    call: async ({ memory, historyLimit, tools }) => {
+      calls.push({ memory, historyLimit, tools });
+      return 'listed';
+    },
+  });
+  assert.equal(text, 'listed');
+  assert.equal(calls[0].memory, false);
+  assert.equal(calls[0].historyLimit, 0);
+  assert.ok((calls[0].tools ? 0 : 1) === 0);
+});
+
+test('a tool schema failure retries once and then uses the fallback model', async () => {
+  const schemaError = Object.assign(new Error('400 tool_use_failed parameters for tool github_read_file did not match schema: missing properties: repo'), { statusCode: 400, type: 'tool_use_failed' });
+  assert.equal(isSchemaError(schemaError), true);
+  const calls: { model: string; schemaHint?: boolean }[] = [];
+  const text = await runSizedAnswer({
+    primaryKey: 'primary',
+    model: 'qwen/qwen3.8-27b',
+    fallbackModels: ['openai/gpt-oss-20b'],
+    tools: { github_read_file: {} },
+    readTools: { github_read_file: {} },
+    call: async ({ model, schemaHint }) => {
+      calls.push({ model, schemaHint });
+      if (model === 'qwen/qwen3.8-27b') throw schemaError;
+      return 'No open pull requests on kadamsahil2511/p1.';
+    },
+  });
+  assert.equal(text, 'No open pull requests on kadamsahil2511/p1.');
+  assert.equal(calls.some(call => call.schemaHint), true);
+  assert.equal(calls.at(-1)?.model, 'openai/gpt-oss-20b');
+  assert.notEqual(text, 'Sorry, that request failed. Check the service logs and try again.');
+});
+
+test('a later tool step stops before the minute budget is exceeded', () => {
+  const budget = new TokenMinuteBudget();
+  budget.note(4000, 0);
+  assert.equal(allowStep(budget, 3000, 1_000), false);
+  assert.equal(budget.wouldExceed(0, 1_000), false);
+  budget.syncFromRemaining(500, 1_000);
+  assert.equal(allowStep(budget, 200, 1_000), false);
+  assert.equal(remainingTokens({ headers: { 'x-ratelimit-remaining-tokens': '500' } }), 500);
+  assert.equal(isSchemaError(Object.assign(new Error('rate'), { headers: { 'x-ratelimit-remaining-tokens': '500' } })), false);
 });

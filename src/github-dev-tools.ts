@@ -5,7 +5,7 @@ import {
   defaultBranchOf, type CommitFilesArgs, type FileChange, type GitHubOps, type IssueCloseArgs, type PrCloseArgs,
   type PrMergeArgs, type PrReviewArgs, type ReleaseCreateArgs, type ReleaseDeleteArgs, type TagDeleteArgs,
 } from './github-ops.js';
-import { repoName as repo } from './github-fields.js';
+import { optionalRepo, repoName as repo, resolveRepo } from './github-fields.js';
 import { redactSecrets } from './logic.js';
 
 export const githubChatPattern = /github|repo|pull request|\bprs?\b|watch|\bissues?\b|\breleases?\b|\bbranch|\bci\b|\bchecks?\b|\bcommits?\b|\bmerge|\btags?\b|\bthreads?\b|\bapprove|\boptimis|\boptimiz|\bfix(?:es|ed|ing)?\b|\bcode\b|\bprojects?\b|update on my/i;
@@ -32,7 +32,7 @@ export const RELEASE_TOOLS = [
 ] as const;
 
 const WRITE_INTENT = /\b(?:merges?|merging|clos(?:e|es|ed|ing)|branch(?:es)?|commits?|committing|approv(?:e|es|al|ing)|comments?|commenting|delet(?:e|es|ed|ing)|resolv(?:e|es|ed|ing)|threads?|rebase|squash|reopens?|reopening)\b|\b(?:open|create|start)\b[^.]{0,40}\b(?:pull request|pr|branch)\b/i;
-const ISSUE_INTENT = /\bissues?\b/i;
+const ISSUE_INTENT = /\b(?:create|open|close|comment|label|assign|reopen|list)\b[^.]{0,60}\bissues?\b|\bissues?\b[^.]{0,40}\b(?:comment|label|assignee)\b|\bopen issues\b/i;
 const RELEASE_INTENT = /\b(?:releases?|tags?)\b/i;
 
 export type GithubBundle = 'read' | 'write' | 'issues' | 'releases';
@@ -40,7 +40,8 @@ export type GithubBundle = 'read' | 'write' | 'issues' | 'releases';
 export function bundlesFor(text: string): GithubBundle[] {
   const bundles: GithubBundle[] = ['read'];
   if (WRITE_INTENT.test(text)) bundles.push('write');
-  if (ISSUE_INTENT.test(text)) bundles.push('issues');
+  const pullQuestion = /\bissue fix\b/i.test(text) || (/\bfix\b/i.test(text) && /\b(?:prs?|pull requests?)\b/i.test(text));
+  if (!pullQuestion && ISSUE_INTENT.test(text)) bundles.push('issues');
   if (RELEASE_INTENT.test(text)) bundles.push('releases');
   return bundles;
 }
@@ -79,6 +80,10 @@ export function toolsForBundles<T extends Record<string, unknown>>(bundles: read
     if (wanted.has(name)) picked[name as keyof T] = tool as T[keyof T];
   }
   return picked;
+}
+
+function withRepo<T extends { repo?: string }>(input: T): T & { repo: string } {
+  return { ...input, repo: resolveRepo(input.repo) };
 }
 
 function defined<T extends Record<string, unknown>>(value: T): T {
@@ -217,8 +222,8 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     github_get_default_branch: createTool({
       id: 'github_get_default_branch',
       description: 'Return the default branch, usually main or master.',
-      inputSchema: z.object({ repo }),
-      execute: (input: { repo: string }) => guard(() => ops.getDefaultBranch(input)),
+      inputSchema: z.object({ repo: optionalRepo }),
+      execute: (input: { repo?: string }) => guard(() => ops.getDefaultBranch(withRepo(input))),
     }),
     github_list_repos: createTool({
       id: 'github_list_repos',
@@ -229,32 +234,32 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     github_list_prs: createTool({
       id: 'github_list_prs',
       description: 'List pull requests. state is open, closed, or all. Defaults to open.',
-      inputSchema: z.object({ repo, state: z.enum(['open', 'closed', 'all']).optional().describe('open, closed, or all') }),
-      execute: (input: { repo: string; state?: 'open' | 'closed' | 'all' }) => guard(() => ops.listPrs(defined(input))),
+      inputSchema: z.object({ repo: optionalRepo, state: z.enum(['open', 'closed', 'all']).optional().describe('open, closed, or all') }),
+      execute: (input: { repo?: string; state?: 'open' | 'closed' | 'all' }) => guard(() => ops.listPrs(defined(withRepo(input)))),
     }),
     github_list_commits: createTool({
       id: 'github_list_commits',
       description: 'List recent commits on a branch, tag, or commit.',
-      inputSchema: z.object({ repo, ref: z.string().optional(), limit: z.number().int().optional() }),
-      execute: (input: { repo: string; ref?: string; limit?: number }) => guard(() => ops.listCommits(defined(input))),
+      inputSchema: z.object({ repo: optionalRepo, ref: z.string().optional(), limit: z.number().int().optional() }),
+      execute: (input: { repo?: string; ref?: string; limit?: number }) => guard(() => ops.listCommits(defined(withRepo(input)))),
     }),
     github_compare: createTool({
       id: 'github_compare',
       description: 'Compare base and head. Returns the commits and files between them.',
-      inputSchema: z.object({ repo, base: z.string(), head: z.string() }),
-      execute: (input: { repo: string; base: string; head: string }) => guard(() => ops.compare(input)),
+      inputSchema: z.object({ repo: optionalRepo, base: z.string(), head: z.string() }),
+      execute: (input: { repo?: string; base: string; head: string }) => guard(() => ops.compare(withRepo(input))),
     }),
     github_get_tree: createTool({
       id: 'github_get_tree',
       description: 'List files and directories at a branch, tag, or commit.',
-      inputSchema: z.object({ repo, ref: z.string().optional() }),
-      execute: (input: { repo: string; ref?: string }) => guard(() => ops.getTree(defined(input))),
+      inputSchema: z.object({ repo: optionalRepo, ref: z.string().optional() }),
+      execute: (input: { repo?: string; ref?: string }) => guard(() => ops.getTree(defined(withRepo(input)))),
     }),
     github_read_files: createTool({
       id: 'github_read_files',
       description: 'Read one or more files at a branch, tag, or commit.',
-      inputSchema: z.object({ repo, paths: z.array(z.string()).min(1), ref: z.string().optional() }),
-      execute: (input: { repo: string; paths: string[]; ref?: string }) => guard(() => ops.readFiles(defined(input))),
+      inputSchema: z.object({ repo: optionalRepo, paths: z.array(z.string()).min(1), ref: z.string().optional() }),
+      execute: (input: { repo?: string; paths: string[]; ref?: string }) => guard(() => ops.readFiles(defined(withRepo(input)))),
     }),
     github_pr_open: createTool({
       id: 'github_pr_open',
@@ -265,8 +270,8 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     github_pr_get: createTool({
       id: 'github_pr_get',
       description: 'Get one pull request by number: title, state, and URL.',
-      inputSchema: z.object({ repo, number: z.number().int() }),
-      execute: (input: { repo: string; number: number }) => guard(() => ops.prGet(input)),
+      inputSchema: z.object({ repo: optionalRepo, number: z.number().int() }),
+      execute: (input: { repo?: string; number: number }) => guard(() => ops.prGet(withRepo(input))),
     }),
     github_pr_edit: createTool({
       id: 'github_pr_edit',
@@ -371,8 +376,8 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     github_checks: createTool({
       id: 'github_checks',
       description: 'Show CI status for a branch, tag, or commit.',
-      inputSchema: z.object({ repo, ref: z.string().describe('branch, tag, or commit') }),
-      execute: (input: { repo: string; ref: string }) => guard(() => ops.checks(input)),
+      inputSchema: z.object({ repo: optionalRepo, ref: z.string().describe('branch, tag, or commit') }),
+      execute: (input: { repo?: string; ref: string }) => guard(() => ops.checks(withRepo(input))),
     }),
     github_releases_list: createTool({
       id: 'github_releases_list',

@@ -3,7 +3,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { generateOnce, newsTool } from './agent.js';
 import { assessFixDiff, clipUserText, FIX_TOO_LARGE, guessLanguage, parseFixReply, parseRepoTarget, redactSecrets } from './logic.js';
-import { repoName } from './github-fields.js';
+import { optionalRepo, resolveRepo } from './github-fields.js';
 import { REVIEW_CALL_LIMIT, estimateTokens, fitChunks } from './chat-budget.js';
 import { reviewPrompt } from './workflow.js';
 
@@ -286,17 +286,17 @@ export function githubTools(number: string, token: string, keys: Keys, fixes: Fi
     }),
     github_read_file: createTool({
       id: 'github_read_file', description: 'Read a file or list a directory. An empty path lists the repository root.',
-      inputSchema: z.object({ repo: repoName, path: z.string().default(''), ref: z.string().default('') }),
-      execute: async (input: { repo: string; path?: string; ref?: string }) => {
-        const result = await readRepo(token, input.repo, input.path ?? '', input.ref ?? '');
+      inputSchema: z.object({ repo: optionalRepo, path: z.string().default(''), ref: z.string().default('') }),
+      execute: async (input: { repo?: string; path?: string; ref?: string }) => {
+        const result = await readRepo(token, resolveRepo(input.repo), input.path ?? '', input.ref ?? '');
         return result.type === 'file' ? { ...result, content: result.content.slice(0, 8000) } : result;
       },
     }),
     github_review_pr: createTool({
       id: 'github_review_pr', description: 'Fetch a pull request diff and the guidelines that match it.',
-      inputSchema: z.object({ repo: repoName, number: z.number().int() }),
-      execute: async (input: { repo: string; number: number }) => {
-        const pull = await newsTool<GitPull>('github_review_pr', { repo: input.repo, number: input.number, token });
+      inputSchema: z.object({ repo: optionalRepo, number: z.number().int() }),
+      execute: async (input: { repo?: string; number: number }) => {
+        const pull = await newsTool<GitPull>('github_review_pr', { repo: resolveRepo(input.repo), number: input.number, token });
         const diff = pullDiff(pull).slice(0, 8000);
         return { title: pull.title, url: pull.url, diff, guidelines: await matchesFor(diff, '', clipUserText(pull.title)) };
       },

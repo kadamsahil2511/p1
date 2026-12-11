@@ -5,7 +5,7 @@ import { Memory } from '@mastra/memory';
 import { LibSQLStore } from '@mastra/libsql';
 import { MCPClient } from '@mastra/mcp';
 import type { Article } from './logic.js';
-import { GITHUB_HISTORY_LIMIT, MAX_TOOL_STEPS, PLAIN_HISTORY_LIMIT, REVIEW_CALL_LIMIT, TOOL_TURN_TOKENS, capToolResults, estimateTokens, fallbackModelList, historyTrimProcessor, minuteBudget, primaryModelName, promptTokens, runSizedAnswer, type ModelCall } from './chat-budget.js';
+import { FAILED_REPLY, GITHUB_HISTORY_LIMIT, MAX_TOOL_STEPS, PLAIN_HISTORY_LIMIT, REVIEW_CALL_LIMIT, SCHEMA_HINT, STEP_INPUT_CAP, TOOL_TURN_TOKENS, allowStep, capToolResults, estimateTokens, fallbackModelList, historyTrimProcessor, isBudgetStop, minuteBudget, primaryModelName, promptTokens, remainingTokens, runSizedAnswer, schemaTokens, type ModelCall } from './chat-budget.js';
 
 mkdirSync(process.env.DATA_DIR ?? './data', { recursive: true });
 const storage = new LibSQLStore({ id: 'p1-memory', url: `file:${process.env.DATA_DIR ?? './data'}/mastra.db` });
@@ -98,18 +98,43 @@ async function runModel(input: {
 
 async function completeTurn(turn: ModelCall, input: { prompt: string; instructions: string; resource?: string; thread?: string }): Promise<string> {
   const wrapped = turn.tools ? capToolResults(turn.tools) : undefined;
-  const messageLimit = turn.historyLimit + (wrapped ? TOOL_TURN_TOKENS : 0) + 800;
+  const instructions = turn.schemaHint ? `${input.instructions} ${SCHEMA_HINT}` : input.instructions;
+  const messageLimit = Math.min(STEP_INPUT_CAP, turn.historyLimit + (wrapped ? TOOL_TURN_TOKENS : 0) + 800);
+  let partial = '';
+  let step = 0;
+  const schemas = schemaTokens(wrapped ?? {});
+  const stepGuard = {
+    id: 'p1-step-budget',
+    name: 'p1-step-budget',
+    processLLMRequest: async ({ prompt }: { prompt?: { content?: unknown }[] }) => {
+      if (step === 0) { step += 1; return; }
+      const body = (prompt ?? []).map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? '')).join('\n');
+      const next = estimateTokens(body) + schemas;
+      if (!allowStep(minuteBudget, next, Date.now())) throw Object.assign(new Error('budget-stop'), { code: 'budget-stop' });
+      step += 1;
+    },
+  };
   const assistant = new Agent({
-    id: 'p1', name: 'P1 Assistant', instructions: input.instructions,
+    id: 'p1', name: 'P1 Assistant', instructions,
     model: { url: 'https://api.groq.com/openai/v1', id: groqModel(turn.model), apiKey: turn.apiKey }, memory,
-    ...(turn.memory ? { inputProcessors: [historyTrimProcessor(turn.historyLimit), new TokenLimiterProcessor({ limit: Math.max(messageLimit, turn.historyLimit), trimMode: 'contiguous' })] as never } : {}),
+    ...(turn.memory ? { inputProcessors: [historyTrimProcessor(turn.historyLimit), stepGuard, new TokenLimiterProcessor({ limit: Math.max(messageLimit, turn.historyLimit), trimMode: 'contiguous' })] as never } : { inputProcessors: [stepGuard] as never }),
     ...(wrapped ? { tools: wrapped } : {}),
   });
-  const response = await assistant.generate(input.prompt, {
-    ...(turn.memory && input.resource && input.thread ? { memory: { resource: input.resource, thread: input.thread } } : {}),
-    ...(wrapped ? { maxSteps: MAX_TOOL_STEPS } : {}),
-  });
-  return response.text || 'No answer returned.';
+  try {
+    const response = await assistant.generate(input.prompt, {
+      ...(turn.memory && input.resource && input.thread ? { memory: { resource: input.resource, thread: input.thread } } : {}),
+      ...(wrapped ? { maxSteps: MAX_TOOL_STEPS } : {}),
+      onStepFinish: (event: { text?: string; response?: unknown }) => {
+        if (event?.text) partial = event.text;
+        const left = remainingTokens(event?.response ?? event);
+        if (left != null) minuteBudget.syncFromRemaining(left, Date.now());
+      },
+    } as never);
+    return response.text || partial || FAILED_REPLY;
+  } catch (error) {
+    if (isBudgetStop(error) && partial) return partial;
+    throw error;
+  }
 }
 
 // One-off generation without chat memory, used for whole-file fixes that would crowd the chat history.

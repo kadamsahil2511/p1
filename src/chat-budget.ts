@@ -1,6 +1,11 @@
-export const GITHUB_HISTORY_LIMIT = 1200;
+export const TOKEN_SCALE = 2;
+export const GITHUB_HISTORY_LIMIT = 800;
 export const PLAIN_HISTORY_LIMIT = 5000;
+export const STEP_INPUT_CAP = 5500;
+export const PROVIDER_TPM = 7000;
 export const REQUEST_TOO_LARGE = 'That request was too large for the model. Try a narrower question.';
+export const FAILED_REPLY = 'I tried to list open pull requests on kadamsahil2511/p1 and the model call failed. Ask more narrowly, for example: list my open PRs on p1.';
+export const SCHEMA_HINT = 'Pass every required tool argument. github_read_file needs a repo of owner/name when you know it; otherwise omit repo and the server uses the last repository, or kadamsahil2511/p1.';
 export const TOOL_RESULT_TOKENS = 1500;
 export const TOOL_TURN_TOKENS = 2500;
 export const MAX_TOOL_STEPS = 4;
@@ -9,7 +14,7 @@ export const REVIEW_CALL_LIMIT = 5000;
 export const TOOL_TRUNCATED_NOTE = '...truncated, ask for a specific path/range';
 
 export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
+  return Math.ceil(text.length / 4 * TOKEN_SCALE);
 }
 
 type ToolLike = {
@@ -32,6 +37,7 @@ export function errorText(error: unknown): string {
     if (value instanceof Error) texts.push(value.message);
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
       if (/retry-after/i.test(key) && (typeof item === 'string' || typeof item === 'number')) texts.push(`retry-after: ${item}`);
+      if (/ratelimit-remaining-tokens/i.test(key) && (typeof item === 'string' || typeof item === 'number')) texts.push(`remaining-tokens: ${item}`);
       visit(item, depth + 1);
     }
   };
@@ -46,6 +52,20 @@ export function isRequestTooLarge(error: unknown): boolean {
 
 export function isTooManyRequests(error: unknown): boolean {
   return /\b429\b/.test(errorText(error));
+}
+
+export function isSchemaError(error: unknown): boolean {
+  const text = errorText(error);
+  return /tool_use_failed/i.test(text) || /did not match schema/i.test(text) || /missing properties/i.test(text);
+}
+
+export function isBudgetStop(error: unknown): boolean {
+  return /budget-stop/i.test(errorText(error));
+}
+
+export function remainingTokens(error: unknown): number | null {
+  const match = /remaining-tokens:\s*(\d+)/i.exec(errorText(error));
+  return match ? Number(match[1]) : null;
 }
 
 export function retryAfterSeconds(error: unknown): number | null {
@@ -73,11 +93,16 @@ export function primaryModelName(): string {
 }
 
 export function truncateToolText(text: string, tokenLimit: number): string {
-  const cap = Math.max(0, tokenLimit) * 4;
-  if (text.length <= cap) return text;
+  if (estimateTokens(text) <= tokenLimit) return text;
   const note = `\n${TOOL_TRUNCATED_NOTE}`;
-  if (cap <= note.length) return TOOL_TRUNCATED_NOTE;
-  return text.slice(0, cap - note.length) + note;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.floor((low + high + 1) / 2);
+    if (estimateTokens(text.slice(0, mid) + note) <= tokenLimit) low = mid;
+    else high = mid - 1;
+  }
+  return low > 0 ? text.slice(0, low) + note : TOOL_TRUNCATED_NOTE;
 }
 
 export class ToolOutputBudget {
@@ -148,6 +173,18 @@ export class TokenMinuteBudget {
     this.roll(now);
     this.used += Math.max(0, tokens);
   }
+
+  syncFromRemaining(remaining: number, now: number, limit = PROVIDER_TPM) {
+    this.roll(now);
+    const used = Math.max(0, limit - remaining);
+    if (used > this.used) this.used = used;
+  }
+}
+
+export function allowStep(budget: TokenMinuteBudget, nextTokens: number, now: number, cap = STEP_INPUT_CAP): boolean {
+  if (nextTokens > cap || budget.wouldExceed(nextTokens, now)) return false;
+  budget.note(nextTokens, now);
+  return true;
 }
 
 export const minuteBudget = new TokenMinuteBudget();
@@ -246,7 +283,7 @@ export function toolSchemaText(name: string, tool: ToolLike): string {
 export function schemaTokens(tools: Record<string, ToolLike | undefined>): number {
   let chars = 0;
   for (const [name, tool] of Object.entries(tools)) if (tool) chars += toolSchemaText(name, tool).length;
-  return Math.ceil(chars / 4);
+  return Math.ceil(chars / 4 * TOKEN_SCALE);
 }
 
 export function promptTokens(instructions: string, tools: Record<string, ToolLike | undefined>, historyTokens: number): number {
@@ -259,6 +296,7 @@ export type ModelCall = {
   tools?: Record<string, any>;
   memory: boolean;
   historyLimit: number;
+  schemaHint?: boolean;
 };
 
 export async function runSizedAnswer(options: {
@@ -290,6 +328,11 @@ export async function runSizedAnswer(options: {
     const estimate = (nextModel: string, nextMemory: boolean, nextLimit: number) =>
       options.estimate?.({ model: nextModel, tools: input.tools, memory: nextMemory, historyLimit: nextLimit }) ?? 0;
     let tokens = estimate(model, memory, limit);
+    if (tokens > STEP_INPUT_CAP) {
+      memory = false;
+      limit = 0;
+      tokens = estimate(model, false, 0);
+    }
     if (budget.wouldExceed(tokens, now())) {
       const shrunk = estimate(model, false, 0);
       if (!budget.wouldExceed(shrunk, now())) {
@@ -309,14 +352,19 @@ export async function runSizedAnswer(options: {
     }
     budget.note(tokens, now());
     logLlmRequest(model, tokens, input.tools ? Object.keys(input.tools).length : 0);
-    return options.call({ ...input, model, memory, historyLimit: limit });
+    return options.call({ ...input, model, memory, historyLimit: limit, schemaHint: input.schemaHint });
   };
+
+  const recoverable = (error: unknown) => isRequestTooLarge(error) || isSchemaError(error) || isBudgetStop(error);
 
   const withRetry = async (input: ModelCall): Promise<string> => {
     try {
       return await once(input);
     } catch (error) {
-      if (!isRequestTooLarge(error)) {
+      const left = remainingTokens(error);
+      if (left != null) budget.syncFromRemaining(left, now());
+      if (isSchemaError(error) && !input.schemaHint) return once({ ...input, schemaHint: true });
+      if (!recoverable(error)) {
         if (!options.backupKey) throw error;
         console.log(JSON.stringify({ stage: 'groq.fallback' }));
         return once({ ...input, apiKey: options.backupKey });
@@ -335,22 +383,22 @@ export async function runSizedAnswer(options: {
   try {
     return await withRetry(full);
   } catch (error) {
-    if (!isRequestTooLarge(error)) throw error;
+    if (!recoverable(error)) throw error;
     const slimTools = options.readTools ?? options.tools;
     if (options.readTools) {
       try {
-        return await withRetry({ apiKey: options.primaryKey, model: primary, tools: options.readTools, memory: false, historyLimit: 0 });
+        return await withRetry({ apiKey: options.primaryKey, model: primary, tools: options.readTools, memory: false, historyLimit: 0, schemaHint: isSchemaError(error) });
       } catch (again) {
-        if (!isRequestTooLarge(again)) throw again;
+        if (!recoverable(again)) throw again;
       }
     }
     for (const model of fallbacks) {
       try {
-        return await withRetry({ apiKey: options.primaryKey, model, tools: slimTools, memory: false, historyLimit: 0 });
+        return await withRetry({ apiKey: options.primaryKey, model, tools: slimTools, memory: false, historyLimit: 0, schemaHint: true });
       } catch (again) {
-        if (!isRequestTooLarge(again)) throw again;
+        if (!recoverable(again)) throw again;
       }
     }
-    return REQUEST_TOO_LARGE;
+    return FAILED_REPLY;
   }
 }

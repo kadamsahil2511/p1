@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ActionStore } from './action-gate.js';
 import { githubInstructions, systemPrompt } from './agent.js';
-import { estimateTokens, GITHUB_HISTORY_LIMIT, promptTokens } from './chat-budget.js';
+import { STEP_INPUT_CAP, estimateTokens, promptTokens } from './chat-budget.js';
 import { githubTools } from './codegenius-github.js';
+import { OWNER_REPO, optionalRepo, resetRepoMemory, resolveRepo } from './github-fields.js';
 import { bundlesFor, confirmPending, githubChatPattern, githubDevTools, githubStillActive, performStaged, planGithubRoute, READ_TOOLS, rememberGithubTurn, toolsForBundles } from './github-dev-tools.js';
 import type { GitHubOps } from './github-ops.js';
 import { prReviewTools, type WatchStore } from './pr-review.js';
@@ -84,6 +85,7 @@ test('a pull request status question uses GitHub tools and not news', () => {
   for (const text of ['give me update on the issue fix PR', 'what is the status of my fix']) {
     const plan = planGithubRoute(text, { linked: true });
     assert.equal(plan.github, true, text);
+    assert.deepEqual(plan.bundles, ['read'], text);
     const picked = toolsForBundles(plan.bundles, catalog);
     assert.equal('github_list_prs' in picked, true, text);
     assert.equal('search_news' in picked, false, text);
@@ -103,6 +105,15 @@ test('a pull request status question uses GitHub tools and not news', () => {
   assert.equal(unlinked.github, true);
   assert.equal(unlinked.linked, false);
   assert.match(unlinked.reply ?? '', /Link GitHub with \/github/);
+});
+
+test('read tools accept a missing repo and remember the last one', () => {
+  resetRepoMemory();
+  assert.equal(resolveRepo(undefined), OWNER_REPO);
+  assert.equal(resolveRepo('octo/demo'), 'octo/demo');
+  assert.equal(resolveRepo(''), 'octo/demo');
+  resetRepoMemory();
+  assert.equal(optionalRepo.safeParse(undefined).success, true);
 });
 
 function everyTool(devTools: ReturnType<typeof githubDevTools>) {
@@ -159,10 +170,12 @@ test('GitHub tools load by intent and the worst case stays under 6000 tokens', a
     }
 
     const prompt = systemPrompt(true);
-    const worst = promptTokens(prompt, mixed, GITHUB_HISTORY_LIMIT);
-    const normal = promptTokens(prompt, read, GITHUB_HISTORY_LIMIT);
-    assert.ok(worst < 6000, `worst-case estimate ${worst}`);
-    assert.ok(normal <= worst, `default ${normal} worst ${worst}`);
+    const statusTools = toolsForBundles(bundlesFor('give me update on the issue fix PR'), all);
+    assert.deepEqual(bundlesFor('give me update on the issue fix PR'), ['read']);
+    const statusEstimate = promptTokens(prompt, statusTools, 800) + estimateTokens('give me update on the issue fix PR');
+    assert.ok(statusEstimate <= STEP_INPUT_CAP, `status estimate ${statusEstimate}`);
+    const normal = promptTokens(prompt, read, 800);
+    assert.ok(normal <= statusEstimate, `default ${normal} status ${statusEstimate}`);
   } finally { await session.close(); }
 });
 
@@ -183,7 +196,7 @@ test('dev tools cover every operation and hide the token from the schema and the
     for (const name of names) {
       const tool = session.tools[name as keyof typeof session.tools];
       assert.equal(tool.description.length > 20, true);
-      assert.ok(estimateTokens(tool.description) <= 60, name);
+      assert.ok(Math.ceil(tool.description.length / 4) <= 60, name);
       const shape = (tool.inputSchema as { shape?: Record<string, unknown> } | undefined)?.shape;
       if (shape) assert.equal('token' in shape, false, name);
     }

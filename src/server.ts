@@ -315,7 +315,7 @@ const server = createServer(async (request, response) => {
     if (incoming && !state.handled.includes(incoming.id) && !(await accounts.wasHandled(incoming.id)) && !processing.has(incoming.id)) {
       processing.add(incoming.id);
       try { await handle(incoming.number, incoming.text); await accounts.markHandled(incoming.id); if (incoming.number === owner) { state.handled.push(incoming.id); state.handled = state.handled.slice(-1000); await save(); } }
-      catch (error) { console.error(JSON.stringify({ stage: 'message.failed', error: error instanceof Error ? error.name : 'Error' })); try { await send(incoming.number, 'Sorry, that request failed. Check the service logs and try again.'); } catch (sendError) { console.error(JSON.stringify({ stage: 'error_reply.failed', error: sendError instanceof Error ? sendError.name : 'Error' })); } }
+      catch (error) { console.error(JSON.stringify({ stage: 'message.failed', error: error instanceof Error ? error.name : 'Error' })); try { await send(incoming.number, 'I tried to answer and the model call failed. Ask more narrowly, for example: list my open PRs on p1.'); } catch (sendError) { console.error(JSON.stringify({ stage: 'error_reply.failed', error: sendError instanceof Error ? sendError.name : 'Error' })); } }
       finally { processing.delete(incoming.id); }
     }
     response.writeHead(200).end('ok');
