@@ -16,8 +16,10 @@ from news_store import NewsStore
 from sources import SourceRegistry
 
 
-def reply(status=200, body=None):
-    return Mock(status_code=status, content=b"x", json=lambda: body if body is not None else {})
+def reply(status=200, body=None, headers=None):
+    response = Mock(status_code=status, content=b"x", headers=headers or {})
+    response.json = lambda: body if body is not None else {}
+    return response
 
 
 def test_reads_file_and_directory_and_sends_token():
@@ -65,6 +67,57 @@ def test_fix_pr_uses_new_branch_and_never_the_default_branch():
     assert all(call.args[0] != "DELETE" for call in send.call_args_list)
     with pytest.raises(GitHubError):
         GitHub("tok").open_fix_pr("octo/demo", "app.py", "x", "main", "m", "t", "b")
+
+
+def test_github_errors_hide_tokens_and_distinguish_rate_limits():
+    token = "ghp_supersecrettokenvalue1234567890"
+    with patch("github_client.requests.request", return_value=reply(401, {"message": f"Bad credentials {token}"})):
+        with pytest.raises(GitHubError, match="refused the token") as denied:
+            GitHub(token).read("octo/demo", "a.py")
+    assert denied.value.status == 401 and token not in str(denied.value)
+    limited = reply(403, {"message": f"API rate limit exceeded {token}"}, {"X-RateLimit-Remaining": "0"})
+    with patch("github_client.requests.request", return_value=limited):
+        with pytest.raises(GitHubError, match="rate limit") as capped:
+            GitHub(token).read("octo/demo", "a.py")
+    assert capped.value.status == 429 and token not in str(capped.value)
+    blocked = reply(403, {"message": "Resource not accessible by integration"}, {"X-RateLimit-Remaining": "50"})
+    with patch("github_client.requests.request", return_value=blocked):
+        with pytest.raises(GitHubError, match="refused access") as forbidden:
+            GitHub(token).user()
+    assert forbidden.value.status == 403
+    binary = base64.b64encode(b"\x00\x01\xff").decode()
+    with patch("github_client.requests.request", return_value=reply(body={"type": "file", "size": 3, "content": binary, "encoding": "base64"})):
+        with pytest.raises(GitHubError, match="UTF-8"):
+            GitHub().read("octo/demo", "a.bin")
+    with patch("github_client.requests.request", return_value=reply(body={"type": "file", "size": 4, "content": "!!!!", "encoding": "base64"})):
+        with pytest.raises(GitHubError, match="UTF-8"):
+            GitHub().read("octo/demo", "bad.txt")
+    wrapped = "\n".join(base64.b64encode(b"print(1)\n").decode()[i:i + 4] for i in range(0, 16, 4))
+    with patch("github_client.requests.request", return_value=reply(body={"type": "file", "path": "a.py", "sha": "s", "size": 9, "content": wrapped, "encoding": "base64"})):
+        assert GitHub().read("octo/demo", "a.py")["content"] == "print(1)\n"
+    with patch("github_client.requests.request", return_value=reply(body={"type": "file", "path": "empty.txt", "sha": "e", "size": 0, "content": "", "encoding": "base64"})):
+        assert GitHub().read("octo/demo", "empty.txt")["content"] == ""
+
+
+def test_fix_pr_uses_default_sha_and_creates_a_missing_file():
+    token = "ghp_supersecrettokenvalue1234567890"
+    calls = [reply(body={"default_branch": "release/1.0"}), reply(body={"object": {"sha": "abc123"}}), reply(201, {"ref": "x"}),
+             reply(404, {"message": "Not Found"}), reply(body={"content": {}}), reply(201, {"html_url": "https://github.com/octo/demo/pull/3", "number": 3})]
+    with patch("github_client.requests.request", side_effect=calls) as send:
+        result = GitHub(token).open_fix_pr("octo/demo", "new.py", "print(1)\n", "codegenius/fix-ab12cd34", "fix: x", "fix: x", "notes")
+    assert result["base"] == "release/1.0" and result["url"].endswith("/pull/3")
+    assert "/git/ref/heads/release%2F1.0" in send.call_args_list[1].args[1]
+    assert send.call_args_list[2].kwargs["json"] == {"ref": "refs/heads/codegenius/fix-ab12cd34", "sha": "abc123"}
+    put = send.call_args_list[4].kwargs["json"]
+    assert put["branch"] == "codegenius/fix-ab12cd34" and "sha" not in put
+    assert token not in json.dumps(put)
+    exists = [reply(body={"default_branch": "main"}), reply(body={"object": {"sha": "base"}}), reply(422, {"message": "Reference already exists"}),
+              reply(body={"sha": "filesha", "type": "file"}), reply(body={"commit": {}}), reply(422, {"message": "A pull request already exists"}),
+              reply(body=[{"html_url": "https://github.com/octo/demo/pull/4", "number": 4}])]
+    with patch("github_client.requests.request", side_effect=exists) as send:
+        again = GitHub(token).open_fix_pr("octo/demo", "app.py", "fixed\n", "codegenius/fix-ab12cd34", "fix: x", "fix: x", "notes")
+    assert again["url"].endswith("/pull/4")
+    assert send.call_args_list[4].kwargs["json"]["sha"] == "filesha"
 
 
 def test_api_github_routes_need_auth_and_map_errors(tmp_path):

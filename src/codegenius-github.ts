@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { generateOnce, newsTool } from './agent.js';
-import { diffPreview, guessLanguage, parseFixReply } from './logic.js';
+import { diffPreview, guessLanguage, parseFixReply, redactSecrets } from './logic.js';
 import { reviewPrompt } from './workflow.js';
 
 type Keys = { primaryKey: string; backupKey: string };
@@ -11,20 +11,37 @@ export type GitFile = { repo: string; path: string; ref: string; type: 'file'; s
 export type GitDir = { repo: string; path: string; type: 'dir'; entries: { name: string; path: string; type: string; size: number }[] };
 export type GitPull = { repo: string; number: number; title: string; url: string; state: string; truncated: boolean; files: { filename: string; status: string; additions: number; deletions: number; patch: string }[] };
 export type PendingFix = { id: string; repo: string; path: string; content: string; summary: string; notes: string; titles: string[]; expires: number };
+export type FixStore = {
+  saveFix(number: string, fix: PendingFix): Promise<void>;
+  takeFix(number: string, now?: number): Promise<PendingFix | null>;
+  cancelFix(number: string, now?: number): Promise<boolean>;
+};
 
-const pending = new Map<string, PendingFix>();
 const PENDING_MS = 15 * 60_000;
 
-export function takePending(number: string, now = Date.now()): PendingFix | null {
-  const fix = pending.get(number);
-  pending.delete(number);
-  return fix && fix.expires > now ? fix : null;
-}
-export function cancelPending(number: string): boolean { return pending.delete(number); }
-export function storePending(number: string, fix: Omit<PendingFix, 'id' | 'expires'>, now = Date.now()): PendingFix {
+export async function storePending(number: string, fix: Omit<PendingFix, 'id' | 'expires'>, fixes: FixStore, now = Date.now()): Promise<PendingFix> {
   const saved = { ...fix, id: randomBytes(4).toString('hex'), expires: now + PENDING_MS };
-  pending.set(number, saved);
+  await fixes.saveFix(number, saved);
   return saved;
+}
+
+export async function runApply(
+  number: string,
+  token: string | null,
+  fixes: FixStore,
+  open: (fix: PendingFix, token: string) => Promise<{ url: string; branch: string }>,
+): Promise<{ opened: boolean; text: string }> {
+  if (!token) return { opened: false, text: 'GitHub is not linked. Send /github, then reply /apply again.' };
+  const fix = await fixes.takeFix(number);
+  if (!fix) return { opened: false, text: 'No pending fix, or it expired after 15 minutes. Run /fix again.' };
+  try {
+    const pr = await open(fix, token);
+    return { opened: true, text: `Pull request opened on ${pr.branch}:\n${pr.url}\n\nReview it and run your tests before merging. CodeGenius never merges or writes to the default branch.` };
+  } catch (error) {
+    if (fix.expires > Date.now()) await fixes.saveFix(number, fix);
+    const detail = redactSecrets(error instanceof Error ? error.message : 'request failed').replace(/\s+/g, ' ').trim().slice(0, 300);
+    return { opened: false, text: `GitHub: ${detail}\nThe fix is still pending. Reply /apply to retry or /cancel.` };
+  }
 }
 
 export async function readRepo(token: string, repo: string, path = '', ref = ''): Promise<GitFile | GitDir> {
@@ -76,7 +93,7 @@ export function fixPrompt(file: GitFile, language: string, instruction: string, 
   ].join('\n\n');
 }
 
-export async function prepareFix(number: string, file: GitFile, instruction: string, keys: Keys): Promise<string> {
+export async function prepareFix(number: string, file: GitFile, instruction: string, keys: Keys, fixes: FixStore): Promise<string> {
   if (file.content.length > 15000) return `${file.path} is ${file.content.length} characters. /fix handles files up to 15,000 characters; use /repo to review it instead.`;
   const language = guessLanguage(file.content, file.path.split('.').pop() ?? '');
   const matches = await matchesFor(file.content, language, instruction);
@@ -87,7 +104,7 @@ export async function prepareFix(number: string, file: GitFile, instruction: str
   const preview = diffPreview(file.content, content);
   if (preview === 'No changes.') return `No changes needed in ${file.path}.`;
   const notes = (/NOTES:\s*([\s\S]*?)```/i.exec(raw)?.[1] ?? '').trim().slice(0, 1500);
-  const fix = storePending(number, { repo: file.repo, path: file.path, content, summary: parsed.summary, notes, titles: matches.map(item => item.title) });
+  const fix = await storePending(number, { repo: file.repo, path: file.path, content, summary: parsed.summary, notes, titles: matches.map(item => item.title) }, fixes);
   return `*CodeGenius fix · ${file.repo}/${file.path}*\n${parsed.summary}\n\n${notes}\n\n*Diff preview*\n\`\`\`\n${preview}\n\`\`\`\n\nGuidelines used: ${fix.titles.join('; ') || 'none'}\n\nReply /apply within 15 minutes to open a pull request on branch codegenius/fix-${fix.id}, or /cancel. Nothing is written until you reply.`;
 }
 
@@ -100,7 +117,7 @@ export async function applyFix(fix: PendingFix, token: string): Promise<{ url: s
 }
 
 // Chat tools bound to one user's token; writes stay behind /apply.
-export function githubTools(number: string, token: string, keys: Keys) {
+export function githubTools(number: string, token: string, keys: Keys, fixes: FixStore) {
   return {
     github_read_file: createTool({
       id: 'github_read_file', description: 'Read a file or list a directory in a GitHub repository the user can access.',
@@ -125,7 +142,7 @@ export function githubTools(number: string, token: string, keys: Keys) {
       execute: async (input: { repo: string; path: string; instruction?: string }) => {
         const file = await readRepo(token, input.repo, input.path);
         if (file.type !== 'file') return { message: 'That path is a directory. Ask for a file path.' };
-        return { message: await prepareFix(number, file, input.instruction ?? '', keys) };
+        return { message: await prepareFix(number, file, input.instruction ?? '', keys, fixes) };
       },
     }),
   };

@@ -112,3 +112,28 @@ test('GitHub tokens need WhatsApp confirmation, stay encrypted and can be remove
     await store.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('pending fixes survive a restart until they expire and stay encrypted', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'p1-fix-'));
+  try {
+    const path = join(dir, 'accounts.db');
+    const key = randomBytes(32).toString('base64');
+    const secret = 'print("SECRET_FIX_CONTENT_xyz")\n';
+    const fix = { id: 'ab12cd34', repo: 'octo/demo', path: 'app.py', content: secret, summary: 'fix query', notes: 'keep SECRET_FIX_CONTENT_xyz', titles: ['SQL'], expires: Date.now() + 60_000 };
+    const store = new AccountStore(path, key);
+    await store.init();
+    await store.saveFix('919876543210', fix);
+    await store.close();
+    const revived = new AccountStore(path, key);
+    await revived.init();
+    assert.deepEqual(await revived.takeFix('919876543210'), fix);
+    assert.equal(await revived.takeFix('919876543210'), null);
+    assert.doesNotMatch(await readFile(path, 'utf8'), /SECRET_FIX_CONTENT_xyz/);
+    await revived.saveFix('919876543210', { ...fix, expires: Date.now() - 1 });
+    assert.equal(await revived.takeFix('919876543210'), null);
+    await revived.saveFix('919876543210', fix);
+    assert.equal(await revived.cancelFix('919876543210'), true);
+    assert.equal(await revived.cancelFix('919876543210'), false);
+    await revived.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

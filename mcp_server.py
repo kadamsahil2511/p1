@@ -2,9 +2,19 @@
 
 import json
 import os
+import re
 
 import requests
 from mcp.server.mcpserver import MCPServer
+
+_SECRET = re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gsk_[A-Za-z0-9_\-]{10,}")
+
+
+def safe_detail(body, status: int) -> str:
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if not isinstance(detail, str) or not detail.strip():
+        detail = f"API returned HTTP {status}"
+    return _SECRET.sub("[redacted]", detail)[:500]
 
 
 mcp = MCPServer("p1-api")
@@ -27,7 +37,7 @@ def request_api(method: str, path: str, payload: dict | None = None):
     except ValueError as error:
         raise RuntimeError(f"P1 API returned HTTP {response.status_code} without JSON.") from error
     if response.status_code >= 400:
-        raise RuntimeError(body.get("detail", f"API returned HTTP {response.status_code}"))
+        raise RuntimeError(safe_detail(body, response.status_code))
     return body
 
 

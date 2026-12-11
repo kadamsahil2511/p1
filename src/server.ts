@@ -3,10 +3,10 @@ import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { answer, newsTool, disconnectMcp, clearThread } from './agent.js';
 import { runNewsWorkflow, runReviewWorkflow } from './workflow.js';
-import { allowWebRead, evolutionIsOpen, firstLink, formatDigest, isWebhookPath, parseIncoming, selectNew, whatsAppText, looksLikeCode, looksLikeGithubToken, parseRepoTarget, parseReview, type Article } from './logic.js';
+import { allowWebRead, evolutionIsOpen, firstLink, formatDigest, isWebhookPath, parseIncoming, selectNew, whatsAppText, looksLikeCode, looksLikeGithubToken, parseRepoTarget, parseReview, redactSecrets, splitWhatsAppText, type Article } from './logic.js';
 import { AccountStore } from './accounts.js';
 import { handleGithubSetup, handleSetup } from './setup-web.js';
-import { applyFix, cancelPending, formatDir, githubTools, prepareFix, readRepo, reviewFile, reviewPull, takePending, type GitPull } from './codegenius-github.js';
+import { applyFix, formatDir, githubTools, prepareFix, readRepo, reviewFile, reviewPull, runApply, type GitPull } from './codegenius-github.js';
 import { handleGuest } from './guest.js';
 
 process.umask(0o077);
@@ -43,12 +43,16 @@ async function evolutionReady(): Promise<boolean> {
   }
 }
 async function send(number: string, text: string): Promise<void> {
-  const response = await fetch(`${evolution}/message/sendText/${encodeURIComponent(process.env.EVOLUTION_INSTANCE!)}`, {
-    method: 'POST', headers: { 'content-type': 'application/json', apikey: process.env.EVOLUTION_API_KEY! },
-    body: JSON.stringify({ number, text: whatsAppText(text) }), signal: AbortSignal.timeout(30000),
-  });
-  if (!response.ok) throw new Error(`Evolution sendText returned HTTP ${response.status}`);
-  console.log(JSON.stringify({ stage: 'whatsapp.sent', chars: text.length }));
+  const parts = splitWhatsAppText(redactSecrets(whatsAppText(text)));
+  for (const part of parts) {
+    if (!part.trim()) continue;
+    const response = await fetch(`${evolution}/message/sendText/${encodeURIComponent(process.env.EVOLUTION_INSTANCE!)}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', apikey: process.env.EVOLUTION_API_KEY! },
+      body: JSON.stringify({ number, text: part }), signal: AbortSignal.timeout(30000),
+    });
+    if (!response.ok) throw new Error(`Evolution sendText returned HTTP ${response.status}`);
+  }
+  console.log(JSON.stringify({ stage: 'whatsapp.sent', chars: text.length, parts: parts.length }));
 }
 async function digest(trigger: 'schedule' | 'command'): Promise<void> {
   console.log(JSON.stringify({ stage: 'digest.start', trigger }));
@@ -136,7 +140,7 @@ async function handle(number: string, text: string): Promise<void> {
   if (command === '/github') {
     const linked = await accounts.getGithub(number);
     if (argument === 'status') return send(number, linked ? `GitHub linked as ${linked.login}.` : 'GitHub is not linked. Send /github to link it.');
-    if (argument === 'remove') { await accounts.removeGithub(number); cancelPending(number); return send(number, 'GitHub token removed from P1. You can also revoke it on GitHub.'); }
+    if (argument === 'remove') { await accounts.removeGithub(number); await accounts.cancelFix(number); return send(number, 'GitHub token removed from P1. You can also revoke it on GitHub.'); }
     const token = await accounts.issueGithubSetup(number);
     return send(number, `*Link GitHub*\nOpen this private link within 10 minutes:\n${process.env.SETUP_BASE_URL}/github-setup/${token}\n\nUse a fine-grained token limited to chosen repositories with Contents and Pull requests read/write. Then confirm the code I send here. Never send tokens in chat.`);
   }
@@ -148,7 +152,7 @@ async function handle(number: string, text: string): Promise<void> {
       if (target.pr) return send(number, await reviewPull(await newsTool<GitPull>('github_review_pr', { repo: target.repo, number: target.pr, token }), account));
       const result = await readRepo(token, target.repo, target.path, target.ref);
       return send(number, result.type === 'dir' ? formatDir(result) : await reviewFile(result, account));
-    } catch (error) { return send(number, `GitHub: ${error instanceof Error ? error.message.slice(0, 300) : 'request failed'}`); }
+    } catch (error) { return send(number, `GitHub: ${redactSecrets(error instanceof Error ? error.message : 'request failed').slice(0, 300)}`); }
   }
   if (command === '/fix') {
     const [repo = '', path = '', ...words] = argument.split(/\s+/);
@@ -159,21 +163,16 @@ async function handle(number: string, text: string): Promise<void> {
     try {
       const file = await readRepo(linked.token, target.repo, target.path, target.ref);
       if (file.type !== 'file') return send(number, 'That path is a directory. Send a file path.');
-      return send(number, await prepareFix(number, file, words.join(' '), account));
-    } catch (error) { return send(number, `GitHub: ${error instanceof Error ? error.message.slice(0, 300) : 'request failed'}`); }
+      return send(number, await prepareFix(number, file, words.join(' '), account, accounts));
+    } catch (error) { return send(number, `GitHub: ${redactSecrets(error instanceof Error ? error.message : 'request failed').slice(0, 300)}`); }
   }
   if (command === '/apply') {
     const linked = await accounts.getGithub(number);
-    const fix = takePending(number);
-    if (!fix) return send(number, 'No pending fix, or it expired after 15 minutes. Run /fix again.');
-    if (!linked) return send(number, 'GitHub is not linked. Send /github, then run /fix again.');
-    try {
-      const pr = await applyFix(fix, linked.token);
-      console.log(JSON.stringify({ stage: 'github.pr_opened' }));
-      return send(number, `Pull request opened on ${pr.branch}:\n${pr.url}\n\nReview it and run your tests before merging. CodeGenius never merges or writes to the default branch.`);
-    } catch (error) { return send(number, `GitHub: ${error instanceof Error ? error.message.slice(0, 300) : 'request failed'}`); }
+    const result = await runApply(number, linked?.token ?? null, accounts, (fix, token) => applyFix(fix, token));
+    if (result.opened) console.log(JSON.stringify({ stage: 'github.pr_opened' }));
+    return send(number, result.text);
   }
-  if (command === '/cancel') return send(number, cancelPending(number) ? 'Pending fix dropped. Nothing was written.' : 'No pending fix.');
+  if (command === '/cancel') return send(number, await accounts.cancelFix(number) ? 'Pending fix dropped. Nothing was written.' : 'No pending fix.');
   if (command === '/review' || (command === 'chat' && looksLikeCode(text))) {
     const review = parseReview(text);
     if (!review) return send(number, 'Send your code after /review, ideally inside a ``` code block.');
@@ -196,7 +195,7 @@ async function handle(number: string, text: string): Promise<void> {
       return send(number, await runNewsWorkflow({ mode: 'web', query: question === link ? 'Summarize this page and its key facts, then cite the URL.' : question, resource: number, thread: account.thread, articles: [page] }, account));
     }
     const linked = command === 'chat' && /github|repo|pull request|\bPR\b/i.test(question) ? await accounts.getGithub(number) : null;
-    if (linked) return send(number, await answer(`${question}\n\n(GitHub is linked as ${linked.login}. Use the GitHub tools when the user asks about a repository. Opening a pull request needs the user's /apply reply.)`, number, account.thread, account.primaryKey, account.backupKey, [], 1200, githubTools(number, linked.token, account)));
+    if (linked) return send(number, await answer(`${question}\n\n(GitHub is linked as ${linked.login}. Use the GitHub tools when the user asks about a repository. Opening a pull request needs the user's /apply reply.)`, number, account.thread, account.primaryKey, account.backupKey, [], 1200, githubTools(number, linked.token, account, accounts)));
     return send(number, await runNewsWorkflow({ mode: command === '/ask' ? 'ask' : 'chat', query: question, resource: number, thread: account.thread }, account));
   }
   return send(number, 'Unknown command. Use /help.');

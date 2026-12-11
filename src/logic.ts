@@ -74,6 +74,38 @@ export function whatsAppText(text: string): string {
   return text.replace(/\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)/g, '$1: $2').replace(/\*\*([^*\n]+)\*\*/g, '*$1*');
 }
 
+const secretPattern = /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gsk_[A-Za-z0-9_-]{10,}/g;
+
+export function redactSecrets(text: string): string {
+  return text.replace(secretPattern, '[redacted]').replace(/\bBearer\s+[A-Za-z0-9._-]{20,}/gi, 'Bearer [redacted]');
+}
+
+export const WHATSAPP_LIMIT = 4000;
+
+export function splitWhatsAppText(text: string, limit = WHATSAPP_LIMIT): string[] {
+  const normalized = text.replace(/\r\n/g, '\n').trim();
+  if (normalized.length <= limit) return [normalized];
+  const budget = Math.max(200, limit - 32);
+  const pieces: string[] = [];
+  let rest = normalized;
+  while (rest && pieces.length < 4) {
+    if (rest.length <= budget) { pieces.push(rest); rest = ''; break; }
+    let cut = rest.lastIndexOf('\n\n', budget);
+    if (cut < Math.floor(budget * 0.5)) cut = rest.lastIndexOf('\n', budget);
+    if (cut < Math.floor(budget * 0.5)) cut = rest.lastIndexOf(' ', budget);
+    if (cut < 1) cut = budget;
+    pieces.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  const total = pieces.length;
+  return pieces.map((piece, index) => {
+    const shortened = index === total - 1 && rest.length > 0;
+    const suffix = shortened ? `\n… (${index + 1}/${total}, shortened)` : `\n(${index + 1}/${total})`;
+    const body = piece.length + suffix.length <= limit ? piece : piece.slice(0, Math.max(0, limit - suffix.length));
+    return `${body}${suffix}`;
+  });
+}
+
 export type ReviewRequest = { code: string; language: string; question: string };
 
 const codeSignals = [

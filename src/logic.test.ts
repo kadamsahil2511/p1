@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseIncoming, selectNew, formatDigest, whatsAppText, evolutionIsOpen, isWebhookPath, firstLink, allowWebRead, looksLikeCode, parseReview, guessLanguage, parseRepoTarget, looksLikeGithubToken, diffPreview, parseFixReply } from './logic.js';
+import { parseIncoming, selectNew, formatDigest, whatsAppText, evolutionIsOpen, isWebhookPath, firstLink, allowWebRead, looksLikeCode, parseReview, guessLanguage, parseRepoTarget, looksLikeGithubToken, diffPreview, parseFixReply, redactSecrets, splitWhatsAppText } from './logic.js';
 
 test('finds the first link and removes WhatsApp punctuation around it', () => {
   assert.equal(firstLink('Read this (https://example.com/story?q=1).'), 'https://example.com/story?q=1');
@@ -90,4 +90,20 @@ test('spots GitHub tokens, builds diff previews and parses fix replies', () => {
   const fix = parseFixReply('SUMMARY: use parameterized sql query\nNOTES:\n- High: injection\n```python\nx = 1\n```');
   assert.deepEqual(fix, { summary: 'use parameterized sql query', code: 'x = 1\n' });
   assert.equal(parseFixReply('no code here'), null);
+});
+
+test('redacts pasted tokens and splits long WhatsApp replies', () => {
+  const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123';
+  assert.equal(redactSecrets(`failed ${token} Bearer ${token}`), 'failed [redacted] Bearer [redacted]');
+  assert.equal(redactSecrets('github_pat_11ABCDEFG0123456789_abcdefghijkl'), '[redacted]');
+  assert.deepEqual(splitWhatsAppText('short'), ['short']);
+  const long = `${'para one.\n\n'.repeat(800)}end`;
+  const parts = splitWhatsAppText(long);
+  assert.ok(parts.length > 1 && parts.length <= 4);
+  assert.ok(parts.every(part => part.length <= 4000));
+  assert.match(parts[0], /\(1\//);
+  const line = 'x'.repeat(20000);
+  const chunks = splitWhatsAppText(line);
+  assert.ok(chunks.every(part => part.length <= 4000));
+  assert.match(chunks.at(-1) ?? '', /shortened/);
 });

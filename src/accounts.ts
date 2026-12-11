@@ -19,6 +19,8 @@ export class AccountStore {
     await this.db.execute('CREATE TABLE IF NOT EXISTS handled_messages (id TEXT PRIMARY KEY, received INTEGER NOT NULL)');
     await this.db.execute('CREATE TABLE IF NOT EXISTS github_tokens (number TEXT PRIMARY KEY, token TEXT NOT NULL, login TEXT NOT NULL, saved INTEGER NOT NULL)');
     await this.db.execute('CREATE TABLE IF NOT EXISTS github_setup (hash TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, token TEXT, login TEXT, code_hash TEXT, attempts INTEGER NOT NULL DEFAULT 0)');
+    await this.db.execute('CREATE TABLE IF NOT EXISTS pending_fixes (number TEXT PRIMARY KEY, id TEXT NOT NULL, repo TEXT NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL, summary TEXT NOT NULL, notes TEXT NOT NULL, titles TEXT NOT NULL, expires INTEGER NOT NULL)');
+    await this.db.execute({ sql: 'DELETE FROM pending_fixes WHERE expires <= ?', args: [Date.now()] });
   }
 
   private encrypt(value: string): string {
@@ -116,6 +118,7 @@ export class AccountStore {
       { sql: 'DELETE FROM setup_tokens WHERE number = ?', args: [number] },
       { sql: 'DELETE FROM github_tokens WHERE number = ?', args: [number] },
       { sql: 'DELETE FROM github_setup WHERE number = ?', args: [number] },
+      { sql: 'DELETE FROM pending_fixes WHERE number = ?', args: [number] },
     ], 'write');
   }
 
@@ -192,6 +195,46 @@ export class AccountStore {
       { sql: 'DELETE FROM github_tokens WHERE number = ?', args: [number] },
       { sql: 'DELETE FROM github_setup WHERE number = ?', args: [number] },
     ], 'write');
+  }
+
+  async saveFix(number: string, fix: { id: string; repo: string; path: string; content: string; summary: string; notes: string; titles: string[]; expires: number }): Promise<void> {
+    if (!/^\d{10,15}$/.test(number)) throw new Error('Invalid WhatsApp number');
+    if (fix.content.length > 20000 || fix.repo.length > 200 || fix.path.length > 400) throw new Error('Fix is too large to store');
+    await this.db.execute({
+      sql: `INSERT INTO pending_fixes (number, id, repo, path, content, summary, notes, titles, expires)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(number) DO UPDATE SET id = excluded.id, repo = excluded.repo, path = excluded.path, content = excluded.content,
+            summary = excluded.summary, notes = excluded.notes, titles = excluded.titles, expires = excluded.expires`,
+      args: [number, fix.id, fix.repo, fix.path, this.encrypt(fix.content), fix.summary, this.encrypt(fix.notes), JSON.stringify(fix.titles), fix.expires],
+    });
+  }
+
+  async takeFix(number: string, now = Date.now()): Promise<{ id: string; repo: string; path: string; content: string; summary: string; notes: string; titles: string[]; expires: number } | null> {
+    const transaction = await this.db.transaction('write');
+    try {
+      const result = await transaction.execute({ sql: 'SELECT * FROM pending_fixes WHERE number = ?', args: [number] });
+      const row = result.rows[0];
+      if (!row) { await transaction.rollback(); return null; }
+      await transaction.execute({ sql: 'DELETE FROM pending_fixes WHERE number = ?', args: [number] });
+      await transaction.commit();
+      if (Number(row.expires) <= now) return null;
+      const titles = JSON.parse(String(row.titles));
+      return {
+        id: String(row.id), repo: String(row.repo), path: String(row.path), content: this.decrypt(String(row.content)),
+        summary: String(row.summary), notes: this.decrypt(String(row.notes)), titles: Array.isArray(titles) ? titles.map(String) : [], expires: Number(row.expires),
+      };
+    } catch (error) { await transaction.rollback(); throw error; }
+  }
+
+  async cancelFix(number: string, now = Date.now()): Promise<boolean> {
+    const transaction = await this.db.transaction('write');
+    try {
+      const result = await transaction.execute({ sql: 'SELECT expires FROM pending_fixes WHERE number = ?', args: [number] });
+      const row = result.rows[0];
+      await transaction.execute({ sql: 'DELETE FROM pending_fixes WHERE number = ?', args: [number] });
+      await transaction.commit();
+      return !!row && Number(row.expires) > now;
+    } catch (error) { await transaction.rollback(); throw error; }
   }
 
   async wasHandled(id: string): Promise<boolean> {
