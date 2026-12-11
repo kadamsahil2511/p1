@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { generateOnce, newsTool } from './agent.js';
 import { assessFixDiff, clipUserText, FIX_TOO_LARGE, guessLanguage, parseFixReply, parseRepoTarget, redactSecrets } from './logic.js';
 import { repoName } from './github-fields.js';
+import { REVIEW_CALL_LIMIT, estimateTokens, fitChunks } from './chat-budget.js';
 import { reviewPrompt } from './workflow.js';
 
 type Keys = { primaryKey: string; backupKey: string };
@@ -143,12 +144,22 @@ export function pullDiff(pull: GitPull): string {
 }
 
 export async function reviewPull(pull: GitPull, keys: Keys): Promise<string> {
-  const diff = pullDiff(pull).slice(0, 8000);
-  const language = guessLanguage(diff, pull.files[0]?.filename.split('.').pop() ?? '');
   const title = clipUserText(pull.title);
-  const matches = await matchesFor(diff, language, title);
-  const prompt = reviewPrompt(diff, language, `This is a pull request diff ("${title}"). Review only the added (+) lines and say which file each bug is in. For Fixed code, show only the corrected snippets.${pull.truncated || diff.length >= 8000 ? ' The diff was truncated.' : ''}`, matches);
-  const text = await generateOnce(prompt, keys.primaryKey, keys.backupKey);
+  const parts: string[] = [];
+  for (const file of pull.files) {
+    if (!file.patch) continue;
+    const language = guessLanguage(file.patch, file.filename.split('.').pop() ?? '');
+    const matches = await matchesFor(file.patch, language, `${title} ${file.filename}`);
+    const question = `File ${file.filename} in ${pull.repo}#${pull.number} ("${title}"). Review only the added (+) lines and name the file.`;
+    const chunks = fitChunks(file.patch, chunk => reviewPrompt(chunk, language, question, matches));
+    for (const chunk of chunks) parts.push(await generateOnce(reviewPrompt(chunk, language, question, matches), keys.primaryKey, keys.backupKey));
+  }
+  if (!parts.length) return redactSecrets(`*CodeGenius · ${pull.repo}#${pull.number}*\n${pull.title}\n${pull.url}\n\nNo changed lines to review.`);
+  let text = parts.join('\n\n');
+  if (parts.length > 1) {
+    const merged = `Combine these reviews of ${pull.repo}#${pull.number} into one short WhatsApp review. Keep each file's bugs.\n\n${text}`;
+    if (estimateTokens(merged) <= REVIEW_CALL_LIMIT) text = await generateOnce(merged, keys.primaryKey, keys.backupKey);
+  }
   return redactSecrets(`*CodeGenius · ${pull.repo}#${pull.number}*\n${pull.title}\n${pull.url}\n\n${text}`);
 }
 

@@ -772,6 +772,47 @@ The radius scale is sober and editorial — Mistral does NOT use pill buttons. `
 - Form validation success state not explicitly captured beyond defaults
 - Sunset stripe band gradient stops are approximations — the actual values may vary slightly across pages but the visual rhythm is consistent
 
+## Architecture
+
+WhatsApp talks to Evolution. The Node process runs Mastra, calls Groq, and reaches GitHub only through FastAPI. FastAPI keeps the guideline collection in Qdrant.
+
+```mermaid
+flowchart LR
+  WhatsApp[WhatsApp] --> Evolution[Evolution]
+  Evolution --> Node[Node Mastra agent]
+  Node --> Groq[Groq]
+  Node --> Api[FastAPI]
+  Api --> Qdrant[Qdrant]
+  Api --> GitHub[GitHub]
+```
+
+A GitHub chat message picks a tool bundle, then checks the per-minute budget before the model call. `yes` never takes that path: it only confirms a staged action.
+
+```mermaid
+flowchart TD
+  message[WhatsApp message] --> confirm{yes, y, confirm, or /confirm-action?}
+  confirm -->|staged action still inside 10 minutes| pending[Run the pending_actions row]
+  confirm -->|no| bundles[Read tools, plus write, issues, or releases when the words match]
+  bundles --> budget{This minute plus the request over about 6500 tokens?}
+  budget -->|no| primary[Primary Groq model, about 1200 tokens of history]
+  budget -->|yes| smaller[Drop history, or switch to GROQ_FALLBACK_MODELS]
+  primary --> limited{413 or 429?}
+  smaller --> limited
+  limited -->|429 and retry-after under 10 seconds| wait[Wait and retry the same call once]
+  limited -->|still over the limit| slim[Retry with read tools and no history, then the fallback model]
+  wait --> slim
+  pending --> reply[WhatsApp reply]
+  slim --> reply
+```
+
+- **Tool bundles.** The default set reads repositories, trees, files, commits, pull requests, checks, and watches, and includes `review_code`. Write, issue, and release tools are added only when the message uses those words (merge, close, branch, commit, approve, comment, issue, release, tag).
+- **Confirmation.** Merge, close, delete, approve, release, and a commit on the default branch are stored in `pending_actions`. `yes`, `y`, `confirm`, or `/confirm-action <id>` runs that row. It expires after 10 minutes. `/apply <id>` applies a pending fix and does not confirm a gated action.
+- **GitHub operations.** Chat tools call FastAPI `POST /github/ops/<op>` with the user's token. Reviews and `/fix` still use `/github/read`, `/github/pull`, and `/github/fix-pr`.
+- **Size.** GitHub chat keeps about 1200 tokens of history. Each tool result is cut at about 1500 tokens, a turn keeps at most about 2500 tokens of tool output, and a turn takes at most 4 tool steps. A cut result ends with `...truncated, ask for a specific path/range`.
+- **Groq budget.** Free models are separate limits of about 8,000 tokens and 30 requests a minute (`qwen/qwen3.8-27b`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`). Before a call, if this minute's use plus the estimate would pass about 6,500 tokens, history is dropped or the fallback model is used. A 413 or 429 is retried with the read tools and no history, then with `GROQ_FALLBACK_MODELS` (default `openai/gpt-oss-20b`). A 429 whose `retry-after` is under 10 seconds waits and retries the same call once.
+- **Reviews.** A pull request diff is reviewed per file, in chunks, so one model call stays under about 5,000 input tokens. The webhook review uses the same split, then posts one combined comment.
+- **Logs.** Each model call writes `{stage:"llm.request", model, estTokens, tools}`. The line has no message text and no secrets.
+
 ## CodeGenius code review
 
 CodeGenius is a code review tool beside the news and link tools. Send `/review` followed by code, or paste a ``` code block in chat; messages that clearly contain code are routed to a review automatically.
@@ -792,7 +833,7 @@ Commands:
 - `/github` sends a ten-minute private HTTPS link. The page takes a GitHub personal access token, checks it with `GET https://api.github.com/user`, then sends a confirmation code to the same WhatsApp number. Only `/confirm <code>` links it. `/github status` shows the linked login and `/github remove` deletes the token.
 - `/repo owner/name [path] [ref]` lists a folder (or the repo root) or runs the CodeGenius review on one file (up to 30 KB). `/repo owner/name#12` or a pull request link reviews the PR's changed files. Public repositories work without a linked token.
 - `/fix owner/name path [instruction]` reads only the path named in the command. The instruction is limited to 500 characters, the same limit as a review question. CodeGenius retrieves matching guidelines, asks the model for the complete corrected file, and replies with a one-line summary, the file name, addition and deletion counts, and the full diff when that diff is 60 lines or fewer. A larger diff is not staged. The reply is `change too large to preview, narrow the instruction`. The preview shows an id. `/apply <id>` within 15 minutes opens `codegenius/fix-<id>` from the default branch only when `<id>` is the id in that preview and the file sha on the default branch is unchanged. If the sha changed, nothing is written and the reply is `file changed since preview, run /fix again`. The pull request body is that one-line summary with tokens removed. `/cancel` drops the pending fix. A second `/fix` while one is still pending replaces it, and the new preview names the old id and the new id.
-- In ordinary chat, users with a linked token can ask about a repository. The model tools are `github_read_file` and `github_review_pr`, beside `review_code`. Staging a fix is not a model tool. Only `/fix` stages a change, and only for the path in that command.
+- In ordinary chat, a linked user gets the read bundle described under Architecture. Write, issue, and release tools are added only when the message asks for them. Staging a fix is not a model tool. Only `/fix` stages a change, and only for the path in that command.
 
 Security model:
 
@@ -801,7 +842,7 @@ Security model:
 - **Human approval.** Nothing is written until the user replies `/apply <id>` with the id from the preview. A different id leaves the pending fix in place. Pending fixes are stored per number in `accounts.db` for 15 minutes.
 - **PR-only fix writes.** `/apply` puts the file on a new `codegenius/fix-*` branch and opens a pull request. It does not commit to the default branch, force-push, or merge. Merge and other publishing actions are gated; see below.
 - **Redacted output.** Review replies, fix notes, and pull request bodies strip `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, and `github_pat_` tokens, including the same tokens with whitespace removed. The pull request body is only the sanitized one-line summary.
-- **Private calls.** GitHub requests run in the private P1 API (`/github/read`, `/github/pull`, `/github/fix-pr`, `/github/user`) behind the API token and are exposed through matching MCP tools. Logs record outcomes only, never tokens or file contents.
+- **Private calls.** Developer operations go to `POST /github/ops/<op>` on the private API. File reads, pull request diffs, and fix pull requests still use `/github/read`, `/github/pull`, and `/github/fix-pr`. Logs record outcomes only, never tokens or file contents.
 
 ## Automatic pull request review
 
@@ -817,7 +858,7 @@ How a review runs:
 
 1. **Webhook.** `POST /github/webhook` reads the raw body, looks up the repo's secret and checks `X-Hub-Signature-256` with a constant-time HMAC SHA-256 compare. Bad or unknown signatures get 401. `ping` gets 200. `pull_request` events with action `opened`, `synchronize` or `reopened` get 202 straight away and the review runs in the background.
 2. **Queue and dedupe.** Reviews run one at a time. Each job is keyed by repo, PR and head sha, so repeated deliveries are dropped. Every posted review ends with a hidden `<!-- codegenius-review sha=... -->` marker, so the same commit is never reviewed twice even after a restart.
-3. **Incremental.** For `synchronize`, the files changed between the previous and the new head (compare API) are reviewed; otherwise all changed files are reviewed, up to 10 files and 6,000 characters of patch each.
+3. **Incremental.** For `synchronize`, the files changed between the previous and the new head (compare API) are reviewed; otherwise all changed files are reviewed, up to 10 files. Each file is split so one model call stays under about 5,000 input tokens, and the findings are combined.
 4. **Retrieve and generate.** For each file the patch is annotated with new-file line numbers, the top guidelines are retrieved from the `codegenius` Qdrant collection, and the model returns strict JSON findings: path, line, severity, title, explanation and suggestion. Unparseable replies become summary notes.
 5. **Validate.** Every finding's line is checked against the added and context lines on the right side of that file's diff. Valid findings become inline comments; the rest move to the summary.
 6. **Post.** One review is posted with `event: COMMENT`, inline comments and a summary body with a findings table by severity, files reviewed, retrieved guidelines and the marker. Token patterns are redacted from everything posted. CodeGenius never approves, requests changes or merges. If GitHub rejects an inline position, the review is posted as summary only.
@@ -842,7 +883,7 @@ A review question and a `/fix` instruction are each cut at 500 characters before
 
 ### Confirmation gate
 
-These actions are gated: merge, close, delete, approve, cut a release, and any write on the default branch. P1 states the action and waits for the user to reply `yes`. That `yes` applies only to the action just shown, and only for 10 minutes. The model has no tool that executes a gated action. A sentence in the model's reply is not approval. Webhook reviews stay `COMMENT` reviews; they do not approve, request changes, or merge.
+These actions are gated: merge, close, delete, approve, cut a release, and any write on the default branch. P1 stores the action in `pending_actions` and waits. `yes`, `y`, `confirm`, or `/confirm-action <id>` runs that row and nothing else. The row expires after 10 minutes. The model has no tool that executes a gated action. A sentence in the model's reply is not approval. Webhook reviews stay `COMMENT` reviews; they do not approve, request changes, or merge.
 
 ### Automatic pull request review
 
@@ -866,7 +907,7 @@ sequenceDiagram
 
 ### Factory loop
 
-The loop starts when an issue is labeled `factory`, or when chat says `build issue #N`.
+The loop below is the intended factory flow. It is not connected in this build. It starts when an issue is labeled `factory`, or when chat says `build issue #N`.
 
 1. Comment the plan on the issue.
 2. Create a branch.

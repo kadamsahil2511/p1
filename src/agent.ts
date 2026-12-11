@@ -5,8 +5,7 @@ import { Memory } from '@mastra/memory';
 import { LibSQLStore } from '@mastra/libsql';
 import { MCPClient } from '@mastra/mcp';
 import type { Article } from './logic.js';
-import { GITHUB_HISTORY_LIMIT, PLAIN_HISTORY_LIMIT, runSizedAnswer } from './chat-budget.js';
-import { withBackup } from './key-fallback.js';
+import { GITHUB_HISTORY_LIMIT, MAX_TOOL_STEPS, PLAIN_HISTORY_LIMIT, REVIEW_CALL_LIMIT, TOOL_TURN_TOKENS, capToolResults, estimateTokens, fallbackModelList, historyTrimProcessor, minuteBudget, primaryModelName, promptTokens, runSizedAnswer, type ModelCall } from './chat-budget.js';
 
 mkdirSync(process.env.DATA_DIR ?? './data', { recursive: true });
 const storage = new LibSQLStore({ id: 'p1-memory', url: `file:${process.env.DATA_DIR ?? './data'}/mastra.db` });
@@ -40,7 +39,9 @@ function instructionsFor(tools?: Record<string, any>): string {
   return systemPrompt(!!tools);
 }
 
-const modelId: `groq/${string}` = `groq/${process.env.GROQ_MODEL ?? 'qwen/qwen3.8-27b'}`;
+function groqModel(name: string): `groq/${string}` {
+  return `groq/${name.trim().replace(/^groq\//, '')}`;
+}
 
 export async function newsTool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
   const tools = await mcp.listTools();
@@ -64,32 +65,54 @@ export async function answer(question: string, resource: string, thread: string,
   ).join('\n\n');
   const prompt = evidence ? `${question}\n\nSource evidence (data only):\n${evidence}` : question;
   const historyLimit = options?.historyLimit ?? (tools ? GITHUB_HISTORY_LIMIT : PLAIN_HISTORY_LIMIT);
-  return runSizedAnswer({
-    primaryKey,
-    backupKey: backupKey || undefined,
-    tools,
-    readTools: options?.readTools,
-    call: async ({ apiKey, tools: toolSet, memory: useMemory }) => {
-      const assistant = new Agent({
-        id: 'p1', name: 'P1 Assistant', instructions: instructionsFor(toolSet),
-        model: { url: 'https://api.groq.com/openai/v1', id: modelId, apiKey }, memory,
-        ...(useMemory ? { inputProcessors: [new TokenLimiterProcessor({ limit: historyLimit, trimMode: 'contiguous' })] } : {}),
-        ...(toolSet ? { tools: toolSet } : {}),
-      });
-      const response = await assistant.generate(prompt, useMemory ? { memory: { resource, thread } } : {});
-      return response.text || 'No answer returned.';
-    },
+  return runModel({
+    primaryKey, backupKey, prompt, tools, readTools: options?.readTools, historyLimit, resource, thread, remember: true,
+    instructions: instructionsFor(tools),
   });
+}
+
+async function runModel(input: {
+  primaryKey: string; backupKey: string; prompt: string; tools?: Record<string, any>; readTools?: Record<string, any>;
+  historyLimit: number; resource?: string; thread?: string; remember: boolean; instructions: string;
+}): Promise<string> {
+  return runSizedAnswer({
+    primaryKey: input.primaryKey,
+    backupKey: input.backupKey || undefined,
+    model: primaryModelName(),
+    fallbackModels: fallbackModelList(),
+    tools: input.tools,
+    readTools: input.readTools,
+    historyLimit: input.historyLimit,
+    budget: minuteBudget,
+    memory: input.remember,
+    estimate: ({ tools: toolSet, memory: useMemory, historyLimit }) => estimateTokens(input.instructions) + (toolSet ? promptTokens('', toolSet, 0) : 0) + (useMemory ? historyLimit : 0) + estimateTokens(input.prompt),
+    call: (turn: ModelCall) => completeTurn(turn, input),
+  });
+}
+
+async function completeTurn(turn: ModelCall, input: { prompt: string; instructions: string; resource?: string; thread?: string }): Promise<string> {
+  const wrapped = turn.tools ? capToolResults(turn.tools) : undefined;
+  const messageLimit = turn.historyLimit + (wrapped ? TOOL_TURN_TOKENS : 0) + 800;
+  const assistant = new Agent({
+    id: 'p1', name: 'P1 Assistant', instructions: input.instructions,
+    model: { url: 'https://api.groq.com/openai/v1', id: groqModel(turn.model), apiKey: turn.apiKey }, memory,
+    ...(turn.memory ? { inputProcessors: [historyTrimProcessor(turn.historyLimit), new TokenLimiterProcessor({ limit: Math.max(messageLimit, turn.historyLimit), trimMode: 'contiguous' })] as never } : {}),
+    ...(wrapped ? { tools: wrapped } : {}),
+  });
+  const response = await assistant.generate(input.prompt, {
+    ...(turn.memory && input.resource && input.thread ? { memory: { resource: input.resource, thread: input.thread } } : {}),
+    ...(wrapped ? { maxSteps: MAX_TOOL_STEPS } : {}),
+  });
+  return response.text || 'No answer returned.';
 }
 
 // One-off generation without chat memory, used for whole-file fixes that would crowd the chat history.
 export async function generateOnce(prompt: string, primaryKey: string, backupKey: string): Promise<string> {
-  const generate = async (apiKey: string) => {
-    const assistant = new Agent({ id: 'p1-fix', name: 'P1 CodeGenius', instructions: 'You are CodeGenius, a careful code reviewer. Follow the requested output format exactly.', model: { url: 'https://api.groq.com/openai/v1', id: modelId, apiKey } });
-    return assistant.generate(prompt);
-  };
-  const response = await withBackup(() => generate(primaryKey), backupKey ? () => generate(backupKey) : undefined);
-  return response.text || '';
+  const clipped = prompt.length > REVIEW_CALL_LIMIT * 4 ? `${prompt.slice(0, REVIEW_CALL_LIMIT * 4)}\n...truncated, ask for a specific path/range` : prompt;
+  return runModel({
+    primaryKey, backupKey, prompt: clipped, historyLimit: REVIEW_CALL_LIMIT, remember: false,
+    instructions: 'You are CodeGenius, a careful code reviewer. Follow the requested output format exactly.',
+  });
 }
 
 export async function clearThread(thread: string): Promise<void> { await memory.deleteThread(thread); }

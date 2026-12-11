@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { generateOnce, newsTool } from './agent.js';
+import { fitChunks } from './chat-budget.js';
 import { repoName } from './github-fields.js';
 import { guessLanguage, redactSecrets } from './logic.js';
 import type { GitPull } from './codegenius-github.js';
@@ -24,7 +25,12 @@ export type PrReviewResult = {
 };
 
 const MAX_FILES = 10;
-const MAX_PATCH = 6000;
+
+export function chunkedFindingPrompts(path: string, patch: string, matches: Match[] = []): string[] {
+  const language = guessLanguage(patch, path.split('.').pop() ?? '');
+  const numbered = numberPatch(patch);
+  return fitChunks(numbered, chunk => findingPrompt(path, language, chunk, matches)).map(chunk => findingPrompt(path, language, chunk, matches));
+}
 const repoPattern = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
 export function webhookUrl(): string { return `${(process.env.SETUP_BASE_URL ?? '').replace(/\/$/, '')}/github/webhook`; }
@@ -66,19 +72,21 @@ export async function runPrReview(input: { repo: string; number: number; token: 
   const valid = new Map<string, Set<number>>();
   const guidelines = new Set<string>();
   for (const file of files) {
-    const patch = file.patch.slice(0, MAX_PATCH);
-    valid.set(file.filename, rightSideLines(patch));
-    const language = guessLanguage(patch.replace(/^[+ -]/gm, ''), file.filename.split('.').pop() ?? '');
-    const matches = (await newsTool<{ matches: Match[] }>('review_code', { code: patch, language, question: file.filename })).matches ?? [];
+    valid.set(file.filename, rightSideLines(file.patch));
+    const language = guessLanguage(file.patch.replace(/^[+ -]/gm, ''), file.filename.split('.').pop() ?? '');
+    const matches = (await newsTool<{ matches: Match[] }>('review_code', { code: file.patch.slice(0, 6000), language, question: file.filename })).matches ?? [];
     matches.forEach(item => guidelines.add(item.title));
-    const raw = await generateOnce(findingPrompt(file.filename, language, numberPatch(patch), matches), input.keys.primaryKey, input.keys.backupKey);
-    const parsed = parseFindings(raw, file.filename);
-    if (parsed === null) {
-      const text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-      if (text) notes.push(`${file.filename}: the model did not return structured findings. Notes: ${text.slice(0, 400)}`);
-      continue;
+    const prompts = chunkedFindingPrompts(file.filename, file.patch, matches);
+    for (const prompt of prompts) {
+      const raw = await generateOnce(prompt, input.keys.primaryKey, input.keys.backupKey);
+      const parsed = parseFindings(raw, file.filename);
+      if (parsed === null) {
+        const text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        if (text) notes.push(`${file.filename}: the model did not return structured findings. Notes: ${text.slice(0, 400)}`);
+        continue;
+      }
+      findings.push(...parsed.map(finding => ({ ...finding, path: file.filename })));
     }
-    findings.push(...parsed.map(finding => ({ ...finding, path: file.filename })));
   }
   const outcome = placeFindings(findings, valid);
   const reviewed = files.map(file => file.filename);
