@@ -286,3 +286,51 @@ def source_registry_path(data_dir: Path) -> Path:
 
 
 app = create_app(SourceRegistry(source_registry_path(DATA_DIR)), NewsStore(DATA_DIR / "qdrant"), os.getenv("P1_API_TOKEN", ""))
+
+
+from pydantic import ConfigDict
+
+from github_ops import OPERATIONS, run_op
+
+
+class GitHubOpsBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    token: str = ""
+
+
+def mount_github_ops(app: FastAPI, api_token: str) -> None:
+    if getattr(app.state, "github_ops_ready", False):
+        return
+    app.state.github_ops_ready = True
+
+    def authorized(authorization: str = Header(default="")) -> None:
+        if not api_token or not secrets.compare_digest(authorization, f"Bearer {api_token}"):
+            raise HTTPException(401, "Invalid API token.")
+
+    def bind(op_name: str):
+        def endpoint(body: GitHubOpsBody):
+            try:
+                result = run_op(op_name, body.token, body.model_extra or {})
+            except GitHubError as error:
+                LOGGER.warning("github.ops_failed status=%d", error.status)
+                raise HTTPException(error.status if 400 <= error.status < 600 else 502, str(error)) from error
+            LOGGER.info("github.ops op=%s", op_name)
+            return result
+
+        endpoint.__name__ = f"github_ops_{op_name}"
+        return endpoint
+
+    for op_name in OPERATIONS:
+        app.post(f"/github/ops/{op_name}", dependencies=[Depends(authorized)])(bind(op_name))
+
+
+_create_app = create_app
+
+
+def create_app(registry, store, token, code_store=None):
+    built = _create_app(registry, store, token, code_store=code_store)
+    mount_github_ops(built, token)
+    return built
+
+
+mount_github_ops(app, os.getenv("P1_API_TOKEN", ""))
