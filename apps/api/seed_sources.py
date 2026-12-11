@@ -5,6 +5,8 @@ import os
 import requests
 from dotenv import load_dotenv
 
+from paths import env_file
+
 
 SOURCES = [
     "https://newsletter.aicollective.com/",
@@ -20,7 +22,7 @@ SOURCES = [
 
 
 def main() -> None:
-    load_dotenv()
+    load_dotenv(env_file())
     base = os.getenv("P1_API_URL", "http://127.0.0.1:8765")
     token = os.environ["P1_API_TOKEN"]
     for url in SOURCES:

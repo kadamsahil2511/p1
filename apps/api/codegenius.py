@@ -7,10 +7,11 @@ from uuid import NAMESPACE_URL, uuid5
 from qdrant_client import QdrantClient, models
 
 from news_store import sparse_vector
+from paths import kb_file
 
 
 COLLECTION = "codegenius"
-KB_PATH = Path(__file__).with_name("codegenius_kb.json")
+KB_PATH = kb_file()
 
 
 def load_entries(path: Path = KB_PATH) -> list[dict]:

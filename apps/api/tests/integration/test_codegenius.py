@@ -1,11 +1,7 @@
 import json
-import sys
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
-
-sys.path.insert(0, str(Path(__file__).parent))
 
 from api import create_app
 from codegenius import COLLECTION, CodeStore, load_entries

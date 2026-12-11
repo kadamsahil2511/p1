@@ -4,8 +4,8 @@ import re
 import unittest
 
 
-ROOT = Path(__file__).parent
-HTML_PATH = ROOT / "public" / "index.html"
+REPO_ROOT = Path(__file__).resolve().parents[4]
+HTML_PATH = REPO_ROOT / "public" / "index.html"
 
 
 class PageParser(HTMLParser):

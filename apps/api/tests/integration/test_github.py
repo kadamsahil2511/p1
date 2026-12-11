@@ -1,13 +1,9 @@
 import base64
 import json
-import sys
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-
-sys.path.insert(0, str(Path(__file__).parent))
 
 from api import create_app
 from github_client import GitHub, GitHubError, check_repo

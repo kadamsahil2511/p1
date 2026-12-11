@@ -1,11 +1,7 @@
-import sys
-from pathlib import Path
 from unittest.mock import patch
 
 import requests
 from fastapi.testclient import TestClient
-
-sys.path.insert(0, str(Path(__file__).parent))
 
 from api import create_app
 from news_store import NewsStore

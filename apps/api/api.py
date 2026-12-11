@@ -16,10 +16,11 @@ from codegenius import CodeStore
 from github_client import GitHub, GitHubError
 from news_store import NewsStore
 from logging_utils import get_logger
+from paths import data_dir, default_sources_file
 from sources import SourceRegistry, collect, probe, validate_public_url
 
 
-DATA_DIR = Path(os.getenv("P1_DATA_DIR", Path(__file__).with_name("data")))
+DATA_DIR = data_dir()
 LOGGER = get_logger("api")
 
 
@@ -281,7 +282,7 @@ def source_registry_path(data_dir: Path) -> Path:
     path = data_dir / "sources.json"
     if not path.exists():
         data_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path(__file__).with_name("default_sources.json"), path)
+        shutil.copyfile(default_sources_file(), path)
     return path
 
 

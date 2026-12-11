@@ -1,10 +1,6 @@
-import sys
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent))
 
 from sources import SourceRegistry, _links, extract_article, is_editorial, parse_feed, validate_public_url
 

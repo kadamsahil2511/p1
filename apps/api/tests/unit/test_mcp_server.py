@@ -1,11 +1,7 @@
-import sys
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 import requests
-
-sys.path.insert(0, str(Path(__file__).parent))
 
 from mcp_server import request_api, safe_detail
 
