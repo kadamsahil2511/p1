@@ -2,28 +2,59 @@
 
 P1 Assistant is a self-hosted WhatsApp assistant for conversation and technology news. A Mastra workflow retrieves articles, its agent handles Groq chat and per-user memory, and a private MCP server calls the FastAPI P1 API. The API manages a defined source pool and local Qdrant search. The linked WhatsApp account runs through Evolution API.
 
-**Public guide:** [p1.kadamsahil.com](https://p1.kadamsahil.com) explains WhatsApp registration, key setup, and commands. Vercel serves the static guide. Short-lived setup links use `setup.p1.kadamsahil.com`; they cannot be opened without a link sent in WhatsApp.
+**Public guide:** [p1.kadamsahil.com](https://p1.kadamsahil.com) explains WhatsApp registration, key setup, and commands. Vercel serves the static guide from `public/`. Short-lived setup links use `setup.p1.kadamsahil.com`; they cannot be opened without a link sent in WhatsApp.
+
+## Repository
+
+```
+apps/bot/                 WhatsApp bot and Mastra
+  src/                    server, GitHub tools
+  tests/unit/             logic, review, budget, keys, GitHub ops
+  tests/integration/      accounts, action gate, setup page, guest
+apps/api/                 FastAPI, MCP server, source index
+  data/                   default_sources.json, codegenius_kb.json
+  tests/unit/             sources, news store, keys, MCP client
+  tests/integration/      API, CodeGenius, GitHub, public site
+public/                   static guide (not served by the bot or the API)
+```
+
+Python modules stay flat in `apps/api/` (not under `apps/api/app/`). Imports are already top-level (`from sources import ...`, `uvicorn api:app`). A package directory would rename every one of them. Pytest adds `apps/api` with `pythonpath`.
+
+One image still runs both processes. The bot listens on port 3000. Local `./run.sh` serves the API on `127.0.0.1:8766`. The container serves it on `127.0.0.1:8765`. `.env` stays at the repo root (`/app/.env` in the container). Runtime files stay in `data/` (`/app/data` in the container), including `accounts.db`.
+
+Optional overrides: `P1_ENV_FILE`, `P1_DATA_DIR` (else `DATA_DIR`), `P1_MCP_SERVER`, `P1_KB_PATH`, `P1_DEFAULT_SOURCES`.
 
 ## Guest demo
 
 Recruiters can try retrieval chat at [p1.kadamsahil.com#try](https://p1.kadamsahil.com#try) with no WhatsApp and no Groq key in the browser. The Vercel landing posts to `https://setup.p1.kadamsahil.com/guest/*`; inference stays on the VPS.
 
-Set `GUEST_ENABLED=true` and `python keys.py set GUEST_GROQ_API_KEY`, then restart Compose. Guest chat uses only `GUEST_GROQ_API_KEY` (not `GROQ_API_KEY`). Until both are set, `/guest/chat` returns a warming-up message and the landing still loads. Guest sessions cannot scrape URLs, add sources, or run the owner digest.
+Set `GUEST_ENABLED=true` and `python apps/api/keys.py set GUEST_GROQ_API_KEY`, then restart Compose. Guest chat uses only `GUEST_GROQ_API_KEY` (not `GROQ_API_KEY`). Until both are set, `/guest/chat` returns a warming-up message and the landing still loads. Guest sessions cannot scrape URLs, add sources, or run the owner digest.
 
 ## Setup and start
 
 Use Python 3.12+ and Node 22+. From this directory:
 
 ```sh
-npm ci
+npm ci --prefix apps/bot
 python3 -m venv .venv
-.venv/bin/pip install -r requirements-api.txt pytest
+.venv/bin/pip install -r apps/api/requirements.txt pytest
 cp .env.example .env
 # Fill in the .env values. Generate ACCOUNT_ENCRYPTION_KEY with: openssl rand -base64 32
 ./run.sh
 ```
 
-`npm run check`, `npm test`, and `.venv/bin/python -m pytest -q test_api.py test_sources.py test_news_store.py test_mcp_server.py test_keys.py` verify the two layers. Stop with Ctrl+C. Runtime logs use JSON stage names such as `server.ready`, `digest.start`, `whatsapp.sent`, and `schedule.failed`. `GET http://127.0.0.1:3000/health` checks the webhook service; `GET http://127.0.0.1:8766/health` checks the P1 API.
+From the repo root:
+
+```sh
+npm test                  # all bot tests and all pytest
+npm run test:bot          # Node tests only
+npm run test:api          # pytest only
+npm run test:unit         # bot unit tests and apps/api/tests/unit
+npm run test:integration  # bot integration tests and apps/api/tests/integration
+npm run check             # tsc --noEmit in apps/bot
+```
+
+Stop `./run.sh` with Ctrl+C. Runtime logs use JSON stage names such as `server.ready`, `digest.start`, `whatsapp.sent`, and `schedule.failed`. `GET http://127.0.0.1:3000/health` checks the webhook service; `GET http://127.0.0.1:8766/health` checks the P1 API.
 
 The local `.env` can use `http://127.0.0.1:3000` for setup tests. A phone cannot open that localhost address; actual WhatsApp signup uses the VPS `SETUP_BASE_URL=https://setup.p1.kadamsahil.com` behind Nginx.
 
@@ -60,11 +91,11 @@ Set `WHATSAPP_OWNER_NUMBER` in the mode-0600 `.env` file to international digits
 
 Use `./backup.sh` from a terminal with `age` installed to create a passphrase-encrypted archive of `.env`, app data, the Evolution PostgreSQL dump, and linked WhatsApp instance files. Keep the passphrase and archive away from the VM. To restore, decrypt with `age -d` and extract the tar, then restore the SQL dump and instance files before restarting Compose. `docker compose down` stops the stack without deleting volumes; do not use `down -v` unless you intend to erase Evolution data.
 
-Manage secrets with `python keys.py status` and `python keys.py set GROQ_API_KEY` (or another listed key). Values are entered without echo and are never printed by `status`. Restart Compose after rotating a key. The `.env` file is ignored by Git and mode `0600`.
+Manage secrets with `python apps/api/keys.py status` and `python apps/api/keys.py set GROQ_API_KEY` (or another listed key). Values are entered without echo and are never printed by `status`. The command reads the repo-root `.env` (`P1_ENV_FILE` overrides that path). Restart Compose after rotating a key. The `.env` file is ignored by Git and mode `0600`.
 
 ## CI/CD
 
-The [GitHub Actions workflow](.github/workflows/ci-cd.yml) runs TypeScript checks, Node tests, Python tests, and Compose validation for pushes and pull requests. A successful push to `main` syncs code to `/opt/p1`, rebuilds the Compose stack, and checks the private health endpoint. The `production` job uses a dedicated `p1deploy` SSH user and pinned server host key. Set repository secrets `DEPLOY_SSH_KEY` and `DEPLOY_KNOWN_HOSTS`; application credentials remain only in the VPS `.env`.
+The [GitHub Actions workflow](.github/workflows/ci-cd.yml) runs the TypeScript check, every Node test, every pytest, and Compose validation for pushes and pull requests. A successful push to `main` syncs code to `/opt/p1`, rebuilds the Compose stack, and checks the private health endpoint. The `production` job uses a dedicated `p1deploy` SSH user and pinned server host key. Set repository secrets `DEPLOY_SSH_KEY` and `DEPLOY_KNOWN_HOSTS`; application credentials remain only in the VPS `.env`. See [MIGRATION.md](MIGRATION.md) for the manual cutover.
 
 ## Architecture
 
@@ -124,7 +155,7 @@ CodeGenius is a code review tool beside the news and link tools. Send `/review` 
 
 RAG flow:
 
-1. **Ingest.** `codegenius_kb.json` holds coding guidelines (OWASP Top 10 items, PEP 8 and Python pitfalls, JS/TS, Java and general rules) plus sample resolved bug reports marked `"demo": true`. On API start, `codegenius.py` embeds each entry as a lexical sparse vector and upserts it into its own local Qdrant collection, `codegenius`, separate from the news collection. Stable ids keep reseeding idempotent.
+1. **Ingest.** `apps/api/data/codegenius_kb.json` holds coding guidelines (OWASP Top 10 items, PEP 8 and Python pitfalls, JS/TS, Java and general rules) plus sample resolved bug reports marked `"demo": true`. On API start, `codegenius.py` embeds each entry as a lexical sparse vector and upserts it into its own local Qdrant collection, `codegenius`, separate from the news collection. Stable ids keep reseeding idempotent. `P1_KB_PATH` overrides the file.
 2. **Retrieve.** `POST /review` (`{code, language?, question?}`) vectorizes the snippet and returns the top 4 guideline and bug report matches with ids and titles. The private MCP server exposes it as `review_code`.
 3. **Augment.** The `codegenius-review` Mastra workflow calls `review_code` and builds a prompt with the matches and the code, both marked as data.
 4. **Generate.** The agent answers with the user's own Groq key (primary, then backup) in a short WhatsApp format: bugs found with severity, why, fixed code, guidelines used, and a reminder to run tests before merging.

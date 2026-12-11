@@ -772,9 +772,27 @@ The radius scale is sober and editorial — Mistral does NOT use pill buttons. `
 - Form validation success state not explicitly captured beyond defaults
 - Sunset stripe band gradient stops are approximations — the actual values may vary slightly across pages but the visual rhythm is consistent
 
+## Repository
+
+```
+apps/bot/                 WhatsApp bot and Mastra
+  src/
+  tests/unit/
+  tests/integration/
+apps/api/                 FastAPI and MCP, modules kept flat
+  data/                   default_sources.json, codegenius_kb.json
+  tests/unit/
+  tests/integration/
+public/                   static guide, still at the repo root
+```
+
+Python stays flat in `apps/api/` so `uvicorn api:app` and `from sources import ...` do not change. Pytest `pythonpath` is `.` inside `apps/api`. `public/` is not served by either process. Vercel still deploys it as the guide.
+
+From the repo root: `npm ci --prefix apps/bot`, `pip install -r apps/api/requirements.txt`, then `./run.sh`. Tests: `npm test`, `npm run test:bot`, `npm run test:api`, `npm run test:unit`, `npm run test:integration`, and `npm run check`. Secrets: `python apps/api/keys.py status`. The bot port stays 3000. Local API port stays 8766. The container API port stays 8765. `.env` and `data/` stay at the repo root (`/app/.env` and `/app/data` in the container). See [MIGRATION.md](MIGRATION.md) for the server cutover.
+
 ## Architecture
 
-WhatsApp talks to Evolution. The Node process runs Mastra, calls Groq, and reaches GitHub only through FastAPI. FastAPI keeps the guideline collection in Qdrant.
+WhatsApp talks to Evolution. The Node process runs Mastra, calls Groq, and reaches GitHub only through FastAPI. FastAPI keeps the guideline collection in Qdrant. The bot code is `apps/bot`. The API code is `apps/api`.
 
 ```mermaid
 flowchart TB
@@ -830,7 +848,7 @@ CodeGenius is a code review tool beside the news and link tools. Send `/review` 
 
 RAG flow:
 
-1. **Ingest.** `codegenius_kb.json` holds coding guidelines (OWASP Top 10 items, PEP 8 and Python pitfalls, JS/TS, Java and general rules) plus sample resolved bug reports marked `"demo": true`. On API start, `codegenius.py` embeds each entry as a lexical sparse vector and upserts it into its own local Qdrant collection, `codegenius`, separate from the news collection. Stable ids keep reseeding idempotent.
+1. **Ingest.** `apps/api/data/codegenius_kb.json` holds coding guidelines (OWASP Top 10 items, PEP 8 and Python pitfalls, JS/TS, Java and general rules) plus sample resolved bug reports marked `"demo": true`. On API start, `codegenius.py` embeds each entry as a lexical sparse vector and upserts it into its own local Qdrant collection, `codegenius`, separate from the news collection. Stable ids keep reseeding idempotent. `P1_KB_PATH` overrides the file.
 2. **Retrieve.** `POST /review` (`{code, language?, question?}`) vectorizes the snippet and returns the top 4 guideline and bug report matches with ids and titles. The private MCP server exposes it as `review_code`.
 3. **Augment.** The `codegenius-review` Mastra workflow calls `review_code` and builds a prompt with the matches and the code, both marked as data.
 4. **Generate.** The agent answers with the user's own Groq key (primary, then backup) in a short WhatsApp format: bugs found with severity, why, fixed code, guidelines used, and a reminder to run tests before merging.
