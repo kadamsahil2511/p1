@@ -76,8 +76,68 @@ export function whatsAppText(text: string): string {
 
 const secretPattern = /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gsk_[A-Za-z0-9_-]{10,}/g;
 
+const spacedTokenSpecs: { prefix: string; body: RegExp }[] = [
+  { prefix: 'github_pat_', body: /[A-Za-z0-9_]/ },
+  { prefix: 'ghp_', body: /[A-Za-z0-9]/ },
+  { prefix: 'gho_', body: /[A-Za-z0-9]/ },
+  { prefix: 'ghu_', body: /[A-Za-z0-9]/ },
+  { prefix: 'ghs_', body: /[A-Za-z0-9]/ },
+  { prefix: 'ghr_', body: /[A-Za-z0-9]/ },
+];
+
+// Tokens with whitespace inserted still match after the whitespace is removed.
+function spacedGithubTokenRanges(text: string): Array<[number, number]> {
+  let stripped = '';
+  const map: number[] = [];
+  for (let index = 0; index < text.length; index++) {
+    if (/\s/.test(text[index])) continue;
+    map.push(index);
+    stripped += text[index];
+  }
+  const ranges: Array<[number, number]> = [];
+  for (const spec of spacedTokenSpecs) {
+    let from = 0;
+    while (from < stripped.length) {
+      const at = stripped.indexOf(spec.prefix, from);
+      if (at < 0) break;
+      let cursor = at + spec.prefix.length;
+      let body = 0;
+      while (cursor < stripped.length && body < 100 && spec.body.test(stripped[cursor])) {
+        body++;
+        cursor++;
+      }
+      if (body >= 20) ranges.push([map[at], map[cursor - 1] + 1]);
+      from = at + spec.prefix.length;
+    }
+  }
+  return ranges;
+}
+
+function blankRanges(text: string, ranges: Array<[number, number]>): string {
+  const merged: Array<[number, number]> = [];
+  for (const range of [...ranges].sort((left, right) => left[0] - right[0] || left[1] - right[1])) {
+    const last = merged.at(-1);
+    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+    else merged.push([range[0], range[1]]);
+  }
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    out += text.slice(cursor, start) + '[redacted]';
+    cursor = end;
+  }
+  return out + text.slice(cursor);
+}
+
 export function redactSecrets(text: string): string {
-  return text.replace(secretPattern, '[redacted]').replace(/\bBearer\s+[A-Za-z0-9._-]{20,}/gi, 'Bearer [redacted]');
+  const contiguous = text.replace(secretPattern, '[redacted]').replace(/\bBearer\s+[A-Za-z0-9._-]{20,}/gi, 'Bearer [redacted]');
+  return blankRanges(contiguous, spacedGithubTokenRanges(contiguous));
+}
+
+export const USER_TEXT_LIMIT = 500;
+
+export function clipUserText(text: string): string {
+  return text.slice(0, USER_TEXT_LIMIT);
 }
 
 export const WHATSAPP_LIMIT = 4000;
@@ -142,7 +202,7 @@ export function parseReview(text: string): ReviewRequest | null {
   const code = (fence ? fence[2] : body).trim();
   if (!code) return null;
   const question = fence ? (body.slice(0, fence.index) + ' ' + body.slice(fence.index + fence[0].length)).trim() : '';
-  return { code: code.slice(0, 6000), language: guessLanguage(code, fence?.[1] ?? ''), question };
+  return { code: code.slice(0, 6000), language: guessLanguage(code, fence?.[1] ?? ''), question: clipUserText(question) };
 }
 
 export type RepoTarget = { repo: string; path: string; ref: string; pr?: number };
@@ -179,6 +239,29 @@ export function diffPreview(before: string, after: string, maxLines = 24): strin
   if (start > endLeft && start > endRight) return 'No changes.';
   const lines = [`@@ line ${start + 1} @@`, ...left.slice(start, endLeft + 1).map(line => `- ${line}`), ...right.slice(start, endRight + 1).map(line => `+ ${line}`)];
   return lines.length > maxLines ? [...lines.slice(0, maxLines), `… ${lines.length - maxLines} more diff lines`].join('\n') : lines.join('\n');
+}
+
+export const FIX_PREVIEW_LIMIT = 60;
+export const FIX_TOO_LARGE = 'change too large to preview, narrow the instruction';
+
+export type FixDiff =
+  | { status: 'unchanged' }
+  | { status: 'too-large' }
+  | { status: 'ok'; text: string; additions: number; deletions: number; lines: number };
+
+export function assessFixDiff(before: string, after: string): FixDiff {
+  const text = diffPreview(before, after, FIX_PREVIEW_LIMIT);
+  if (text === 'No changes.') return { status: 'unchanged' };
+  if (/(?:^|\n)… \d+ more diff lines$/.test(text)) return { status: 'too-large' };
+  const rows = text.split('\n');
+  if (rows.length > FIX_PREVIEW_LIMIT) return { status: 'too-large' };
+  let additions = 0;
+  let deletions = 0;
+  for (const row of rows) {
+    if (row.startsWith('+ ')) additions++;
+    else if (row.startsWith('- ')) deletions++;
+  }
+  return { status: 'ok', text, additions, deletions, lines: rows.length };
 }
 
 export function parseFixReply(text: string): { summary: string; code: string } | null {

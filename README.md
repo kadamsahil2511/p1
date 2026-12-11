@@ -29,7 +29,7 @@ The local `.env` can use `http://127.0.0.1:3000` for setup tests. A phone cannot
 
 Set the Evolution API instance webhook to `http://host.docker.internal:3000/webhook/<WEBHOOK_SECRET>` if Evolution runs in Docker on the same computer, or to the host's private network address on a server. Subscribe to `MESSAGES_UPSERT`. The webhook accepts inbound direct messages; groups are ignored. The Evolution API port and Mastra webhook stay private. Pair a dedicated WhatsApp number with the Evolution instance's QR code. The owner number is your personal WhatsApp number, in international digits without `+`.
 
-Commands: `/register`, `/confirm <code>`, `/account`, `/deleteaccount`, `/help`, `/newchat`, `/latest`, `/ask <question>`, `/review <code>`, `/github`, `/repo owner/name [path] [ref]`, `/fix owner/name path`, `/apply`, `/cancel`, `/watch owner/repo`, `/unwatch owner/repo`, `/watching`, `/prreview <PR link>`, `/sources`. Only the owner can use `/addsource <https-url>`, `/removesource <id>`, and `/refresh`. Any direct-message sender can register. `/register` sends a ten-minute HTTPS setup link; the page asks for a required Primary Groq key and optional, different Backup Groq key. The server checks each key against Groq's model list, then sends a confirmation code to that WhatsApp number. Only `/confirm <code>` from the same number activates the encrypted keys. A new registration replaces both keys; leaving Backup blank removes it. The bot does not accept keys in chat. Tapping the link may open WhatsApp's in-app browser, depending on the phone's settings.
+Commands: `/register`, `/confirm <code>`, `/account`, `/deleteaccount`, `/help`, `/newchat`, `/latest`, `/ask <question>`, `/review <code>`, `/github`, `/repo owner/name [path] [ref]`, `/fix owner/name path`, `/apply <id>`, `/cancel`, `/watch owner/repo`, `/unwatch owner/repo`, `/watching`, `/prreview <PR link>`, `/sources`. Only the owner can use `/addsource <https-url>`, `/removesource <id>`, and `/refresh`. Any direct-message sender can register. `/register` sends a ten-minute HTTPS setup link; the page asks for a required Primary Groq key and optional, different Backup Groq key. The server checks each key against Groq's model list, then sends a confirmation code to that WhatsApp number. Only `/confirm <code>` from the same number activates the encrypted keys. A new registration replaces both keys; leaving Backup blank removes it. The bot does not accept keys in chat. Tapping the link may open WhatsApp's in-app browser, depending on the phone's settings.
 
 Plain messages are normal chat after registration. Each number gets separate Mastra memory; a new thread starts after one idle hour. The backup key is tried only after the primary model request fails. The existing 07:00 IST digest and shared source administration remain owner-only. `/refresh` and the schedule select only stories missing from the delivery ledger. A story enters that ledger only after Evolution accepts the WhatsApp message. The ledger, encrypted account database, Mastra SQLite memory, source registry, and Qdrant files are under `data/` and must be included in backups. Keep `ACCOUNT_ENCRYPTION_KEY` with those backups: without it, stored user keys cannot be recovered.
 
@@ -85,15 +85,16 @@ Commands:
 
 - `/github` sends a ten-minute private HTTPS link. The page takes a GitHub personal access token, checks it with `GET https://api.github.com/user`, then sends a confirmation code to the same WhatsApp number. Only `/confirm <code>` links it. `/github status` shows the linked login and `/github remove` deletes the token.
 - `/repo owner/name [path] [ref]` lists a folder (or the repo root) or runs the CodeGenius review on one file (up to 30 KB). `/repo owner/name#12` or a pull request link reviews the PR's changed files. Public repositories work without a linked token.
-- `/fix owner/name path [instruction]` reads the file, retrieves matching guidelines, asks the model for the complete corrected file, and replies with a summary and a compact diff preview. The change is only staged. `/apply` within 15 minutes creates `codegenius/fix-<id>` from the default branch, commits the file with a `fix: <summary>` message and opens a pull request with the review notes. `/cancel` drops it.
-- In ordinary chat, users with a linked token can ask about a repository; the agent has `github_read_file`, `github_review_pr` and `github_open_fix_pr` tools beside `review_code`. The fix tool only stages a change, so writes still need `/apply`.
+- `/fix owner/name path [instruction]` reads only the path named in the command. The instruction is limited to 500 characters, the same limit as a review question. CodeGenius retrieves matching guidelines, asks the model for the complete corrected file, and replies with a one-line summary, the file name, addition and deletion counts, and the full diff when that diff is 60 lines or fewer. A larger diff is not staged. The reply is `change too large to preview, narrow the instruction`. The preview shows an id. `/apply <id>` within 15 minutes opens `codegenius/fix-<id>` from the default branch only when `<id>` is the id in that preview and the file sha on the default branch is unchanged. If the sha changed, nothing is written and the reply is `file changed since preview, run /fix again`. The pull request body is that one-line summary with tokens removed. `/cancel` drops the pending fix. A second `/fix` while one is still pending replaces it, and the new preview names the old id and the new id.
+- In ordinary chat, users with a linked token can ask about a repository. The model tools are `github_read_file` and `github_review_pr`, beside `review_code`. Staging a fix is not a model tool. Only `/fix` stages a change, and only for the path in that command.
 
 Security model:
 
 - **Encrypted token.** The token is stored per number with AES-256-GCM using `ACCOUNT_ENCRYPTION_KEY`, the same as Groq keys. It is never accepted in chat; messages that look like `ghp_` or `github_pat_` tokens are refused with a pointer to `/github`.
 - **Least privilege.** The setup page asks for a fine-grained token limited to chosen repositories with Contents and Pull requests read/write only.
-- **Human approval.** Nothing is written until the user replies `/apply`. Pending fixes live in memory for 15 minutes and are lost on restart.
-- **PR-only writes.** Fixes go to a new `codegenius/fix-*` branch and a pull request. P1 never commits to the default branch, force-pushes or merges.
+- **Human approval.** Nothing is written until the user replies `/apply <id>` with the id from the preview. A different id leaves the pending fix in place. Pending fixes are stored per number in `accounts.db` for 15 minutes.
+- **PR-only fix writes.** `/apply` puts the file on a new `codegenius/fix-*` branch and opens a pull request. It does not commit to the default branch, force-push, or merge. Merge and other publishing actions are gated; see below.
+- **Redacted output.** Review replies, fix notes, and pull request bodies strip `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, and `github_pat_` tokens, including the same tokens with whitespace removed. The pull request body is only the sanitized one-line summary.
 - **Private calls.** GitHub requests run in the private P1 API (`/github/read`, `/github/pull`, `/github/fix-pr`, `/github/user`) behind the API token and are exposed through matching MCP tools. Logs record outcomes only, never tokens or file contents.
 
 ## Automatic pull request review
@@ -115,3 +116,97 @@ How a review runs:
 5. **Validate.** Every finding's line is checked against the added and context lines on the right side of that file's diff. Valid findings become inline comments; the rest move to the summary.
 6. **Post.** One review is posted with `event: COMMENT`, inline comments and a summary body with a findings table by severity, files reviewed, retrieved guidelines and the marker. Token patterns are redacted from everything posted. CodeGenius never approves, requests changes or merges. If GitHub rejects an inline position, the review is posted as summary only.
 7. **WhatsApp.** The watcher gets the review itself: PR title and link, counts by severity, and each issue as file:line, severity, title and a one-line fix, split into WhatsApp-sized messages.
+
+## GitHub automation and software factory
+
+Chat can drive the repository, not only read it. With a linked token, P1 commits on a branch, opens and updates pull requests, reports CI, and can run a factory loop from an issue through merge. Publishing and destructive actions stay behind a confirmation gate. The model can describe those actions. It cannot perform them.
+
+### Chat-driven GitHub tools
+
+Ordinary messages use the linked token. Slash commands remain for `/fix`, `/apply <id>`, `/watch`, and `/prreview`.
+
+| Area | What chat can do |
+| --- | --- |
+| Code | Read files and directories. Commit one or many files on a named branch, push that branch, and open a pull request. `/fix` is narrower: it stages one file, and only the path written in the command. |
+| Pull requests | Open, edit title or body, review, approve, resolve review threads, merge, and close. |
+| Issues | List and read issues, and comment on them. |
+| Repository | Report the default branch and tree, CI checks on a commit or pull request, and releases. |
+
+A review question and a `/fix` instruction are each cut at 500 characters before they reach retrieval or the model.
+
+### Confirmation gate
+
+These actions are gated: merge, close, delete, approve, cut a release, and any write on the default branch. P1 states the action and waits for the user to reply `yes`. That `yes` applies only to the action just shown, and only for 10 minutes. The model has no tool that executes a gated action. A sentence in the model's reply is not approval. Webhook reviews stay `COMMENT` reviews; they do not approve, request changes, or merge.
+
+### Automatic pull request review
+
+`/watch owner/repo` registers a `pull_request` webhook. GitHub signs each delivery. P1 checks `X-Hub-Signature-256`, answers `202`, and reviews `opened`, `synchronize`, and `reopened` in the background. The same summary is sent to the watcher on WhatsApp. `/unwatch` removes the hook. The steps above (signature, queue, incremental diff, guideline retrieval, inline comments, WhatsApp summary) are the body of that review.
+
+```mermaid
+sequenceDiagram
+  participant GitHub
+  participant Webhook as P1 webhook
+  participant Queue as Review queue
+  participant CodeGenius
+  participant WhatsApp
+  GitHub->>Webhook: pull_request opened, synchronize, or reopened
+  Webhook->>Webhook: Check X-Hub-Signature-256
+  Webhook-->>GitHub: 202
+  Webhook->>Queue: Enqueue repo, pull request, and head sha
+  Queue->>CodeGenius: Retrieve guidelines and review the diff
+  CodeGenius->>GitHub: Post a COMMENT review and inline comments
+  CodeGenius->>WhatsApp: Send the summary to the watcher
+```
+
+### Factory loop
+
+The loop starts when an issue is labeled `factory`, or when chat says `build issue #N`.
+
+1. Comment the plan on the issue.
+2. Create a branch.
+3. Write the code and commit it on that branch.
+4. Open a pull request.
+5. Run a CodeGenius review.
+6. If the review finds issues, push an auto-fix and review again, up to two rounds.
+7. Read CI status.
+8. Send a WhatsApp summary of the plan, the pull request, the review, and CI.
+9. Merge only after the user replies `yes` within 10 minutes. Otherwise the pull request stays open.
+
+```mermaid
+flowchart TD
+  startNode[Issue labeled factory or build issue N] --> planNode[Comment the plan on the issue]
+  planNode --> branchNode[Create a branch]
+  branchNode --> codeNode[Commit the code]
+  codeNode --> prNode[Open a pull request]
+  prNode --> reviewNode[CodeGenius review]
+  reviewNode --> roundNode{Findings and fewer than 2 auto-fix rounds?}
+  roundNode -->|yes| fixNode[Push an auto-fix]
+  fixNode --> reviewNode
+  roundNode -->|no| ciNode[Read CI status]
+  ciNode --> summaryNode[WhatsApp summary]
+  summaryNode --> yesNode{User replies yes within 10 minutes?}
+  yesNode -->|yes| mergeNode[Merge]
+  yesNode -->|no| openNode[Leave the pull request open]
+```
+
+### Example chat phrases
+
+| Phrase | Result |
+| --- | --- |
+| review owner/repo src/app.py | Reviews that file. |
+| commit src/app.py and src/auth.py on branch feature/login and open a PR | Multi-file commit on that branch, then a pull request. |
+| edit PR 14 title and body | Updates the pull request. |
+| approve PR 14 | Asks for `yes`. The model cannot approve on its own. |
+| resolve the review threads on PR 14 | Resolves the open threads. |
+| merge PR 14 | Gated. Needs `yes` within 10 minutes. |
+| close PR 14 | Gated. |
+| delete the branch feature/old | Gated. |
+| commit this to the default branch | Gated. Default-branch writes need `yes`. |
+| cut release v1.2.0 | Gated. |
+| what is failing on owner/repo PR 14 | Reports CI checks. |
+| list open issues in owner/repo | Lists issues. |
+| watch owner/repo | Registers the pull request webhook. |
+| build issue #12 | Starts the factory loop for issue 12. |
+| /fix owner/repo app.py handle empty input | Stages a preview for `app.py` only. |
+| /apply ab12cd34 | Opens the pull request when `ab12cd34` is the pending fix id. |
+| yes | Confirms the gated action shown in the previous message, within 10 minutes. |
