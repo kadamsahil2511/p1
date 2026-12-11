@@ -8,7 +8,7 @@ import { ActionStore } from './action-gate.js';
 import { githubInstructions, systemPrompt } from './agent.js';
 import { estimateTokens, GITHUB_HISTORY_LIMIT, promptTokens } from './chat-budget.js';
 import { githubTools } from './codegenius-github.js';
-import { bundlesFor, confirmPending, githubChatPattern, githubDevTools, performStaged, READ_TOOLS, toolsForBundles } from './github-dev-tools.js';
+import { bundlesFor, confirmPending, githubChatPattern, githubDevTools, githubStillActive, performStaged, planGithubRoute, READ_TOOLS, rememberGithubTurn, toolsForBundles } from './github-dev-tools.js';
 import type { GitHubOps } from './github-ops.js';
 import { prReviewTools, type WatchStore } from './pr-review.js';
 
@@ -67,6 +67,42 @@ test('plain-language GitHub requests match the chat gate', () => {
   assert.match(githubInstructions, /ask which repository/);
   assert.match(githubInstructions, /\/apply/);
   assert.match(githubInstructions, /does not apply a pending code fix/);
+  assert.match(githubInstructions, /Never say you cannot access GitHub/);
+  assert.match(githubInstructions, /kadamsahil2511\/p1/);
+  assert.match(githubInstructions, /\/fix stages a preview/);
+  assert.match(githubInstructions, /do not add a tech news update/);
+});
+
+test('a pull request status question uses GitHub tools and not news', () => {
+  const catalog = {
+    github_list_prs: { id: 'github_list_prs' },
+    github_list_repos: { id: 'github_list_repos' },
+    review_code: { id: 'review_code' },
+    search_news: { id: 'search_news' },
+    latest_news: { id: 'latest_news' },
+  };
+  for (const text of ['give me update on the issue fix PR', 'what is the status of my fix']) {
+    const plan = planGithubRoute(text, { linked: true });
+    assert.equal(plan.github, true, text);
+    const picked = toolsForBundles(plan.bundles, catalog);
+    assert.equal('github_list_prs' in picked, true, text);
+    assert.equal('search_news' in picked, false, text);
+    assert.equal('latest_news' in picked, false, text);
+    assert.equal(plan.reply, undefined, text);
+  }
+  assert.equal(planGithubRoute('any update?', { linked: true }).github, false);
+  const history = rememberGithubTurn([], true);
+  assert.equal(githubStillActive(history), true);
+  const follow = planGithubRoute('any update?', { linked: true, recentGithub: true });
+  assert.equal(follow.github, true);
+  assert.deepEqual(follow.bundles, ['read']);
+  const picked = toolsForBundles(follow.bundles, catalog);
+  assert.equal('github_list_prs' in picked, true);
+  assert.equal('search_news' in picked, false);
+  const unlinked = planGithubRoute('give me update on the issue fix PR', { linked: false });
+  assert.equal(unlinked.github, true);
+  assert.equal(unlinked.linked, false);
+  assert.match(unlinked.reply ?? '', /Link GitHub with \/github/);
 });
 
 function everyTool(devTools: ReturnType<typeof githubDevTools>) {

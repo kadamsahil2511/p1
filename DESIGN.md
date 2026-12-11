@@ -777,32 +777,43 @@ The radius scale is sober and editorial — Mistral does NOT use pill buttons. `
 WhatsApp talks to Evolution. The Node process runs Mastra, calls Groq, and reaches GitHub only through FastAPI. FastAPI keeps the guideline collection in Qdrant.
 
 ```mermaid
-flowchart LR
-  WhatsApp[WhatsApp] --> Evolution[Evolution]
-  Evolution --> Node[Node Mastra agent]
-  Node --> Groq[Groq]
-  Node --> Api[FastAPI]
-  Api --> Qdrant[Qdrant]
-  Api --> GitHub[GitHub]
+flowchart TB
+  subgraph row1[Ingress]
+    direction LR
+    WhatsApp[WhatsApp] --> Evolution[Evolution] --> Node[Node]
+  end
+  subgraph row2[Services]
+    direction LR
+    Groq[Groq] --- Api[FastAPI] --- GitHub[GitHub]
+  end
+  subgraph row3[Store]
+    direction LR
+    Qdrant[Qdrant]
+  end
+  Node --> Groq
+  Node --> Api
+  Api --> Qdrant
 ```
 
 A GitHub chat message picks a tool bundle, then checks the per-minute budget before the model call. `yes` never takes that path: it only confirms a staged action.
 
 ```mermaid
-flowchart TD
-  message[WhatsApp message] --> confirm{yes, y, confirm, or /confirm-action?}
-  confirm -->|staged action still inside 10 minutes| pending[Run the pending_actions row]
-  confirm -->|no| bundles[Read tools, plus write, issues, or releases when the words match]
-  bundles --> budget{This minute plus the request over about 6500 tokens?}
-  budget -->|no| primary[Primary Groq model, about 1200 tokens of history]
-  budget -->|yes| smaller[Drop history, or switch to GROQ_FALLBACK_MODELS]
-  primary --> limited{413 or 429?}
-  smaller --> limited
-  limited -->|429 and retry-after under 10 seconds| wait[Wait and retry the same call once]
-  limited -->|still over the limit| slim[Retry with read tools and no history, then the fallback model]
-  wait --> slim
-  pending --> reply[WhatsApp reply]
-  slim --> reply
+flowchart TB
+  subgraph row1[Gate]
+    direction LR
+    message[Message] --> confirm{Yes?} --> pending[Pending]
+  end
+  subgraph row2[Bundle]
+    direction LR
+    bundles[Bundles] --> budget{Budget} --> model[Model]
+  end
+  subgraph row3[Retry]
+    direction LR
+    limited{413 or 429} --> slim[Slim retry] --> reply[Reply]
+  end
+  confirm --> bundles
+  model --> limited
+  pending --> reply
 ```
 
 - **Tool bundles.** The default set reads repositories, trees, files, commits, pull requests, checks, and watches, and includes `review_code`. Write, issue, and release tools are added only when the message uses those words (merge, close, branch, commit, approve, comment, issue, release, tag).
@@ -811,7 +822,7 @@ flowchart TD
 - **Size.** GitHub chat keeps about 1200 tokens of history. Each tool result is cut at about 1500 tokens, a turn keeps at most about 2500 tokens of tool output, and a turn takes at most 4 tool steps. A cut result ends with `...truncated, ask for a specific path/range`.
 - **Groq budget.** Free models are separate limits of about 8,000 tokens and 30 requests a minute (`qwen/qwen3.8-27b`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`). Before a call, if this minute's use plus the estimate would pass about 6,500 tokens, history is dropped or the fallback model is used. A 413 or 429 is retried with the read tools and no history, then with `GROQ_FALLBACK_MODELS` (default `openai/gpt-oss-20b`). A 429 whose `retry-after` is under 10 seconds waits and retries the same call once.
 - **Reviews.** A pull request diff is reviewed per file, in chunks, so one model call stays under about 5,000 input tokens. The webhook review uses the same split, then posts one combined comment.
-- **Logs.** Each model call writes `{stage:"llm.request", model, estTokens, tools}`. The line has no message text and no secrets.
+- **Logs.** Each chat message writes `{stage:"route", github, bundles, linked}`. Each model call writes `{stage:"llm.request", model, estTokens, tools}`. Neither line has message text or secrets.
 
 ## CodeGenius code review
 
@@ -890,19 +901,17 @@ These actions are gated: merge, close, delete, approve, cut a release, and any w
 `/watch owner/repo` registers a `pull_request` webhook. GitHub signs each delivery. P1 checks `X-Hub-Signature-256`, answers `202`, and reviews `opened`, `synchronize`, and `reopened` in the background. The same summary is sent to the watcher on WhatsApp. `/unwatch` removes the hook. The steps above (signature, queue, incremental diff, guideline retrieval, inline comments, WhatsApp summary) are the body of that review.
 
 ```mermaid
-sequenceDiagram
-  participant GitHub
-  participant Webhook as P1 webhook
-  participant Queue as Review queue
-  participant CodeGenius
-  participant WhatsApp
-  GitHub->>Webhook: pull_request opened, synchronize, or reopened
-  Webhook->>Webhook: Check X-Hub-Signature-256
-  Webhook-->>GitHub: 202
-  Webhook->>Queue: Enqueue repo, pull request, and head sha
-  Queue->>CodeGenius: Retrieve guidelines and review the diff
-  CodeGenius->>GitHub: Post a COMMENT review and inline comments
-  CodeGenius->>WhatsApp: Send the summary to the watcher
+flowchart TB
+  subgraph row1[Delivery]
+    direction LR
+    GitHub[GitHub] --> Hook[Webhook] --> Sign[Signature]
+  end
+  subgraph row2[Review]
+    direction LR
+    Queue[Queue] --> Diff[Chunked diff] --> Post[Comment]
+  end
+  Sign --> Queue
+  Post --> Phone[WhatsApp]
 ```
 
 ### Factory loop
@@ -920,20 +929,27 @@ The loop below is the intended factory flow. It is not connected in this build. 
 9. Merge only after the user replies `yes` within 10 minutes. Otherwise the pull request stays open.
 
 ```mermaid
-flowchart TD
-  startNode[Issue labeled factory or build issue N] --> planNode[Comment the plan on the issue]
-  planNode --> branchNode[Create a branch]
-  branchNode --> codeNode[Commit the code]
-  codeNode --> prNode[Open a pull request]
-  prNode --> reviewNode[CodeGenius review]
-  reviewNode --> roundNode{Findings and fewer than 2 auto-fix rounds?}
-  roundNode -->|yes| fixNode[Push an auto-fix]
-  fixNode --> reviewNode
-  roundNode -->|no| ciNode[Read CI status]
-  ciNode --> summaryNode[WhatsApp summary]
-  summaryNode --> yesNode{User replies yes within 10 minutes?}
-  yesNode -->|yes| mergeNode[Merge]
-  yesNode -->|no| openNode[Leave the pull request open]
+flowchart TB
+  subgraph row1[Start]
+    direction LR
+    start[Issue] --> plan[Plan] --> branch[Branch]
+  end
+  subgraph row2[Change]
+    direction LR
+    code[Commit] --> pr[Pull request] --> review[Review]
+  end
+  subgraph row3[Finish]
+    direction LR
+    ci[CI] --> summary[WhatsApp] --> gate{Yes?}
+  end
+  subgraph row4[Result]
+    direction LR
+    merge[Merge] --- open[Leave open]
+  end
+  branch --> code
+  review --> ci
+  gate --> merge
+  gate --> open
 ```
 
 ### Example chat phrases

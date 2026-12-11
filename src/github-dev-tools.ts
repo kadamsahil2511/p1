@@ -8,7 +8,7 @@ import {
 import { repoName as repo } from './github-fields.js';
 import { redactSecrets } from './logic.js';
 
-export const githubChatPattern = /github|repo|pull request|\bprs?\b|watch|\bissues?\b|\breleases?\b|\bbranch|\bci\b|\bchecks?\b|\bcommits?\b|\bmerge|\btags?\b|\bthreads?\b|\bapprove|\boptimis|\boptimiz/i;
+export const githubChatPattern = /github|repo|pull request|\bprs?\b|watch|\bissues?\b|\breleases?\b|\bbranch|\bci\b|\bchecks?\b|\bcommits?\b|\bmerge|\btags?\b|\bthreads?\b|\bapprove|\boptimis|\boptimiz|\bfix(?:es|ed|ing)?\b|\bcode\b|\bprojects?\b|update on my/i;
 
 export const READ_TOOLS = [
   'github_list_repos', 'github_get_default_branch', 'github_get_tree', 'github_read_file', 'github_read_files',
@@ -43,6 +43,26 @@ export function bundlesFor(text: string): GithubBundle[] {
   if (ISSUE_INTENT.test(text)) bundles.push('issues');
   if (RELEASE_INTENT.test(text)) bundles.push('releases');
   return bundles;
+}
+
+export function wantsGithub(text: string, recentGithub = false): boolean {
+  return recentGithub || githubChatPattern.test(text);
+}
+
+export function planGithubRoute(text: string, options: { recentGithub?: boolean; linked: boolean }): { github: boolean; bundles: GithubBundle[]; linked: boolean; reply?: string } {
+  const github = wantsGithub(text, !!options.recentGithub);
+  if (!github) return { github: false, bundles: [], linked: options.linked };
+  const bundles = bundlesFor(text);
+  if (!options.linked) return { github: true, bundles, linked: false, reply: 'Link GitHub with /github.' };
+  return { github: true, bundles, linked: true };
+}
+
+export function rememberGithubTurn(history: boolean[], used: boolean): boolean[] {
+  return [...history, used].slice(-2);
+}
+
+export function githubStillActive(history: boolean[]): boolean {
+  return history.some(Boolean);
 }
 
 const BUNDLE_TOOLS: Record<GithubBundle, readonly string[]> = {

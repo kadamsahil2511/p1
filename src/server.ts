@@ -11,7 +11,7 @@ import { handleGithubSetup, handleSetup } from './setup-web.js';
 import { applyFix, emptyFixReply, formatDir, githubTools, readRepo, reviewFile, reviewPull, runApply, stageFixCommand, type GitPull } from './codegenius-github.js';
 import { handleGuest } from './guest.js';
 import { ActionStore, parseConfirmation } from './action-gate.js';
-import { bundlesFor, confirmPending, githubChatPattern, githubDevTools, toolsForBundles } from './github-dev-tools.js';
+import { bundlesFor, confirmPending, githubDevTools, githubStillActive, planGithubRoute, rememberGithubTurn, toolsForBundles } from './github-dev-tools.js';
 import { createGitHubOps } from './github-ops.js';
 
 process.umask(0o077);
@@ -131,6 +131,7 @@ async function handle(number: string, text: string): Promise<void> {
   }
   const now = Date.now();
   if (command === '/newchat' || (account.lastActive && now - account.lastActive >= 3_600_000)) {
+    githubTurns.delete(number);
     await clearThread(account.thread);
     account.thread = randomUUID();
     console.log(JSON.stringify({ stage: 'session.new', reason: command === '/newchat' ? 'command' : 'idle' }));
@@ -211,17 +212,26 @@ async function handle(number: string, text: string): Promise<void> {
   if (command === '/ask' || command === 'chat') {
     const question = command === 'chat' ? text : argument;
     if (!question) return send(number, 'Send a question after /ask.');
-    const linked = command === 'chat' && githubChatPattern.test(question) ? await accounts.getGithub(number) : null;
-    if (linked) {
+    const prior = githubStillActive(githubTurns.get(number) ?? []);
+    const linkedAccount = await accounts.getGithub(number);
+    const plan = planGithubRoute(question, { recentGithub: prior, linked: !!linkedAccount });
+    console.log(JSON.stringify({ stage: 'route', github: plan.github, bundles: plan.bundles, linked: plan.linked }));
+    if (plan.github && !linkedAccount) {
+      githubTurns.set(number, rememberGithubTurn(githubTurns.get(number) ?? [], false));
+      return send(number, plan.reply ?? 'Link GitHub with /github.');
+    }
+    if (plan.github && linkedAccount) {
+      githubTurns.set(number, rememberGithubTurn(githubTurns.get(number) ?? [], true));
       const all = {
-        ...githubTools(number, linked.token, account, accounts),
-        ...prReviewTools(number, linked.token, account, accounts, (repo, pr) => queuePrReview(number, repo, pr, false)),
-        ...githubDevTools(number, createGitHubOps(linked.token), actions),
+        ...githubTools(number, linkedAccount.token, account, accounts),
+        ...prReviewTools(number, linkedAccount.token, account, accounts, (repo, pr) => queuePrReview(number, repo, pr, false)),
+        ...githubDevTools(number, createGitHubOps(linkedAccount.token), actions),
       };
-      const tools = toolsForBundles(bundlesFor(question), all);
+      const tools = toolsForBundles(plan.bundles.length ? plan.bundles : bundlesFor(question), all);
       const readTools = toolsForBundles(['read'], all);
       return send(number, await answer(question, number, account.thread, account.primaryKey, account.backupKey, [], 1200, tools, { readTools }));
     }
+    githubTurns.set(number, rememberGithubTurn(githubTurns.get(number) ?? [], false));
     const link = firstLink(question);
     if (link) {
       if (number !== owner && !allowWebRead(webReads, number, Date.now())) return send(number, 'You can read up to five links per hour. Try again later.');
@@ -238,6 +248,7 @@ async function handle(number: string, text: string): Promise<void> {
   }
   return send(number, 'Unknown command. Use /help.');
 }
+const githubTurns = new Map<string, boolean[]>();
 const reviews = new ReviewQueue();
 async function reviewJob(number: string, repo: string, pr: number, options: { force?: boolean; before?: string; automatic?: boolean }): Promise<void> {
   const account = await accounts.get(number);
