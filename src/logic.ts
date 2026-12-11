@@ -112,3 +112,47 @@ export function parseReview(text: string): ReviewRequest | null {
   const question = fence ? (body.slice(0, fence.index) + ' ' + body.slice(fence.index + fence[0].length)).trim() : '';
   return { code: code.slice(0, 6000), language: guessLanguage(code, fence?.[1] ?? ''), question };
 }
+
+export type RepoTarget = { repo: string; path: string; ref: string; pr?: number };
+
+const repoName = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+
+export function parseRepoTarget(argument: string): RepoTarget | null {
+  const [first = '', ...rest] = argument.trim().split(/\s+/);
+  const url = /^https:\/\/github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9._-]+?)(?:\.git)?(?:\/(pull|blob|tree)\/(.+))?\/?$/.exec(first);
+  if (url) {
+    const [, repo, kind, tail = ''] = url;
+    if (kind === 'pull') { const number = Number(/^(\d+)/.exec(tail)?.[1]); return number ? { repo, path: '', ref: '', pr: number } : null; }
+    if (kind) { const [ref, ...path] = tail.split('/'); return { repo, path: path.join('/'), ref }; }
+    return { repo, path: rest[0] ?? '', ref: rest[1] ?? '' };
+  }
+  const pr = /^([^#\s]+)#(\d+)$/.exec(first);
+  if (pr && repoName.test(pr[1])) return { repo: pr[1], path: '', ref: '', pr: Number(pr[2]) };
+  if (!repoName.test(first)) return null;
+  return { repo: first, path: rest[0] ?? '', ref: rest[1] ?? '' };
+}
+
+export function looksLikeGithubToken(text: string): boolean {
+  return /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/.test(text);
+}
+
+export function diffPreview(before: string, after: string, maxLines = 24): string {
+  const left = before.split('\n');
+  const right = after.split('\n');
+  let start = 0;
+  while (start < left.length && start < right.length && left[start] === right[start]) start++;
+  let endLeft = left.length - 1;
+  let endRight = right.length - 1;
+  while (endLeft >= start && endRight >= start && left[endLeft] === right[endRight]) { endLeft--; endRight--; }
+  if (start > endLeft && start > endRight) return 'No changes.';
+  const lines = [`@@ line ${start + 1} @@`, ...left.slice(start, endLeft + 1).map(line => `- ${line}`), ...right.slice(start, endRight + 1).map(line => `+ ${line}`)];
+  return lines.length > maxLines ? [...lines.slice(0, maxLines), `… ${lines.length - maxLines} more diff lines`].join('\n') : lines.join('\n');
+}
+
+export function parseFixReply(text: string): { summary: string; code: string } | null {
+  const blocks = [...text.matchAll(/```[\w+.-]*[^\S\n]*\n([\s\S]*?)```/g)].map(match => match[1]);
+  if (!blocks.length) return null;
+  const code = blocks.reduce((longest, block) => block.length > longest.length ? block : longest, '');
+  const summary = /SUMMARY:\s*(.+)/i.exec(text)?.[1].trim() || 'apply CodeGenius review fixes';
+  return { summary: summary.replace(/[*_`]/g, '').slice(0, 72), code };
+}

@@ -18,7 +18,7 @@ def request_api(method: str, path: str, payload: dict | None = None):
             headers={"Authorization": f"Bearer {os.getenv('P1_API_TOKEN', '')}"},
             json=payload if method == "POST" else None,
             params=payload if method == "GET" else None,
-            timeout=120 if path == "/refresh" else 30,
+            timeout=120 if path in ("/refresh", "/github/fix-pr") else 30,
         )
     except requests.RequestException as error:
         raise RuntimeError(f"P1 API unavailable: {error}") from error
@@ -83,6 +83,30 @@ def scrape_page(url: str) -> str:
 def review_code(code: str, language: str = "", question: str = "") -> str:
     """Find coding guidelines and past bug reports relevant to a code snippet for a CodeGenius review."""
     return json.dumps(request_api("POST", "/review", {"code": code, "language": language, "question": question}))
+
+
+@mcp.tool()
+def github_read_file(repo: str, path: str = "", ref: str = "", token: str = "") -> str:
+    """Read a file or list a directory in a GitHub repository (owner/name)."""
+    return json.dumps(request_api("POST", "/github/read", {"repo": repo, "path": path, "ref": ref, "token": token}))
+
+
+@mcp.tool()
+def github_review_pr(repo: str, number: int, token: str = "") -> str:
+    """Fetch a pull request's changed files and patches for a CodeGenius review."""
+    return json.dumps(request_api("POST", "/github/pull", {"repo": repo, "number": number, "token": token}))
+
+
+@mcp.tool()
+def github_open_fix_pr(repo: str, path: str, content: str, branch: str, message: str, title: str, body: str = "", token: str = "") -> str:
+    """Open a pull request with one fixed file on a new codegenius/fix-* branch. Only call after the user approved with /apply."""
+    return json.dumps(request_api("POST", "/github/fix-pr", {"repo": repo, "path": path, "content": content, "branch": branch, "message": message, "title": title, "body": body, "token": token}))
+
+
+@mcp.tool()
+def github_user(token: str) -> str:
+    """Check a GitHub token and return the login it belongs to."""
+    return json.dumps(request_api("POST", "/github/user", {"token": token}))
 
 
 if __name__ == "__main__":

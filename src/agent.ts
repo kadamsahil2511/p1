@@ -41,7 +41,7 @@ export async function newsTool<T>(name: string, args: Record<string, unknown> = 
   return result as T;
 }
 
-export async function answer(question: string, resource: string, thread: string, primaryKey: string, backupKey: string, articles: Article[] = [], textLimit = 1200): Promise<string> {
+export async function answer(question: string, resource: string, thread: string, primaryKey: string, backupKey: string, articles: Article[] = [], textLimit = 1200, tools?: Record<string, any>): Promise<string> {
   const evidence = articles.slice(0, 8).map(item =>
     `Title: ${item.title}\nPublisher: ${item.source}\nPublished: ${item.published}\nURL: ${item.url}\nText: ${item.text?.slice(0, textLimit) ?? ''}`
   ).join('\n\n');
@@ -51,11 +51,22 @@ export async function answer(question: string, resource: string, thread: string,
       id: 'p1', name: 'P1 Assistant', instructions,
       model: { url: 'https://api.groq.com/openai/v1', id: modelId, apiKey }, memory,
       inputProcessors: [new TokenLimiterProcessor({ limit: 5000, trimMode: 'contiguous' })],
+      ...(tools ? { tools } : {}),
     });
     return assistant.generate(prompt, { memory: { resource, thread } });
   };
   const response = await withBackup(() => generate(primaryKey), backupKey ? () => generate(backupKey) : undefined);
   return response.text || 'No answer returned.';
+}
+
+// One-off generation without chat memory, used for whole-file fixes that would crowd the chat history.
+export async function generateOnce(prompt: string, primaryKey: string, backupKey: string): Promise<string> {
+  const generate = async (apiKey: string) => {
+    const assistant = new Agent({ id: 'p1-fix', name: 'P1 CodeGenius', instructions: 'You are CodeGenius, a careful code reviewer. Follow the requested output format exactly.', model: { url: 'https://api.groq.com/openai/v1', id: modelId, apiKey } });
+    return assistant.generate(prompt);
+  };
+  const response = await withBackup(() => generate(primaryKey), backupKey ? () => generate(backupKey) : undefined);
+  return response.text || '';
 }
 
 export async function clearThread(thread: string): Promise<void> { await memory.deleteThread(thread); }

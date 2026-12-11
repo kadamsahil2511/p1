@@ -90,3 +90,25 @@ test('registered users keep separate keys and chat sessions', async () => {
     await store.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('GitHub tokens need WhatsApp confirmation, stay encrypted and can be removed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'p1-github-'));
+  try {
+    const path = join(dir, 'accounts.db');
+    const store = new AccountStore(path, randomBytes(32).toString('base64'));
+    await store.init();
+    const link = await store.issueGithubSetup('919876543210');
+    assert.equal(await store.githubSetupNumber(link), '919876543210');
+    const pending = await store.submitGithub(link, 'github_pat_secretvalue123456789', 'octo');
+    assert.equal(await store.githubSetupNumber(link), null);
+    assert.equal(await store.hasGithubPending('919876543210'), true);
+    assert.equal(await store.getGithub('919876543210'), null);
+    assert.equal(await store.confirmGithub('919876543210', '000000'), null);
+    assert.equal(await store.confirmGithub('919876543210', pending.code), 'octo');
+    assert.deepEqual(await store.getGithub('919876543210'), { token: 'github_pat_secretvalue123456789', login: 'octo' });
+    assert.doesNotMatch(await readFile(path, 'utf8'), /github_pat_secretvalue/);
+    await store.removeGithub('919876543210');
+    assert.equal(await store.getGithub('919876543210'), null);
+    await store.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

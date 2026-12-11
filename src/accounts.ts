@@ -17,6 +17,8 @@ export class AccountStore {
     await this.db.execute('CREATE TABLE IF NOT EXISTS accounts (number TEXT PRIMARY KEY, primary_key TEXT NOT NULL, backup_key TEXT NOT NULL, thread TEXT NOT NULL, last_active INTEGER NOT NULL)');
     await this.db.execute('CREATE TABLE IF NOT EXISTS setup_tokens (hash TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, primary_key TEXT, backup_key TEXT, code_hash TEXT, attempts INTEGER NOT NULL DEFAULT 0)');
     await this.db.execute('CREATE TABLE IF NOT EXISTS handled_messages (id TEXT PRIMARY KEY, received INTEGER NOT NULL)');
+    await this.db.execute('CREATE TABLE IF NOT EXISTS github_tokens (number TEXT PRIMARY KEY, token TEXT NOT NULL, login TEXT NOT NULL, saved INTEGER NOT NULL)');
+    await this.db.execute('CREATE TABLE IF NOT EXISTS github_setup (hash TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, token TEXT, login TEXT, code_hash TEXT, attempts INTEGER NOT NULL DEFAULT 0)');
   }
 
   private encrypt(value: string): string {
@@ -112,6 +114,83 @@ export class AccountStore {
     await this.db.batch([
       { sql: 'DELETE FROM accounts WHERE number = ?', args: [number] },
       { sql: 'DELETE FROM setup_tokens WHERE number = ?', args: [number] },
+      { sql: 'DELETE FROM github_tokens WHERE number = ?', args: [number] },
+      { sql: 'DELETE FROM github_setup WHERE number = ?', args: [number] },
+    ], 'write');
+  }
+
+  async issueGithubSetup(number: string): Promise<string> {
+    if (!/^\d{10,15}$/.test(number)) throw new Error('Invalid WhatsApp number');
+    const token = randomBytes(24).toString('hex');
+    const hash = createHash('sha256').update(token).digest('hex');
+    await this.db.batch([
+      { sql: 'DELETE FROM github_setup WHERE number = ?', args: [number] },
+      { sql: 'INSERT INTO github_setup (hash, number, expires) VALUES (?, ?, ?)', args: [hash, number, Date.now() + 10 * 60_000] },
+    ], 'write');
+    return token;
+  }
+
+  async githubSetupNumber(token: string): Promise<string | null> {
+    if (!/^[a-f0-9]{48}$/.test(token)) return null;
+    const hash = createHash('sha256').update(token).digest('hex');
+    const result = await this.db.execute({ sql: 'SELECT number FROM github_setup WHERE hash = ? AND expires > ? AND code_hash IS NULL', args: [hash, Date.now()] });
+    return result.rows[0] ? String(result.rows[0].number) : null;
+  }
+
+  async submitGithub(token: string, githubToken: string, login: string): Promise<{ number: string; code: string }> {
+    const number = await this.githubSetupNumber(token);
+    if (!number || !githubToken) throw new Error('Setup link expired or used');
+    const hash = createHash('sha256').update(token).digest('hex');
+    const code = String(randomInt(100000, 1000000));
+    const codeHash = createHmac('sha256', this.secret).update(`github:${hash}:${code}`).digest('hex');
+    const result = await this.db.execute({
+      sql: 'UPDATE github_setup SET token = ?, login = ?, code_hash = ?, attempts = 0 WHERE hash = ? AND expires > ? AND code_hash IS NULL',
+      args: [this.encrypt(githubToken), login, codeHash, hash, Date.now()],
+    });
+    if (!result.rowsAffected) throw new Error('Setup link expired or used');
+    return { number, code };
+  }
+
+  async hasGithubPending(number: string): Promise<boolean> {
+    const result = await this.db.execute({ sql: 'SELECT 1 FROM github_setup WHERE number = ? AND expires > ? AND code_hash IS NOT NULL', args: [number, Date.now()] });
+    return result.rows.length > 0;
+  }
+
+  async confirmGithub(number: string, code: string): Promise<string | null> {
+    if (!/^\d{6}$/.test(code)) return null;
+    const transaction = await this.db.transaction('write');
+    try {
+      const result = await transaction.execute({ sql: 'SELECT * FROM github_setup WHERE number = ? AND expires > ? AND code_hash IS NOT NULL', args: [number, Date.now()] });
+      const row = result.rows[0];
+      if (!row) { await transaction.rollback(); return null; }
+      const expected = Buffer.from(String(row.code_hash), 'hex');
+      const actual = createHmac('sha256', this.secret).update(`github:${row.hash}:${code}`).digest();
+      if (!timingSafeEqual(expected, actual)) {
+        if (Number(row.attempts) >= 2) await transaction.execute({ sql: 'DELETE FROM github_setup WHERE number = ?', args: [number] });
+        else await transaction.execute({ sql: 'UPDATE github_setup SET attempts = attempts + 1 WHERE number = ?', args: [number] });
+        await transaction.commit();
+        return null;
+      }
+      await transaction.execute({
+        sql: 'INSERT INTO github_tokens VALUES (?, ?, ?, ?) ON CONFLICT(number) DO UPDATE SET token = excluded.token, login = excluded.login, saved = excluded.saved',
+        args: [number, String(row.token), String(row.login), Date.now()],
+      });
+      await transaction.execute({ sql: 'DELETE FROM github_setup WHERE number = ?', args: [number] });
+      await transaction.commit();
+      return String(row.login);
+    } catch (error) { await transaction.rollback(); throw error; }
+  }
+
+  async getGithub(number: string): Promise<{ token: string; login: string } | null> {
+    const result = await this.db.execute({ sql: 'SELECT token, login FROM github_tokens WHERE number = ?', args: [number] });
+    const row = result.rows[0];
+    return row ? { token: this.decrypt(String(row.token)), login: String(row.login) } : null;
+  }
+
+  async removeGithub(number: string): Promise<void> {
+    await this.db.batch([
+      { sql: 'DELETE FROM github_tokens WHERE number = ?', args: [number] },
+      { sql: 'DELETE FROM github_setup WHERE number = ?', args: [number] },
     ], 'write');
   }
 

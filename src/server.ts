@@ -1,11 +1,12 @@
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { newsTool, disconnectMcp, clearThread } from './agent.js';
+import { answer, newsTool, disconnectMcp, clearThread } from './agent.js';
 import { runNewsWorkflow, runReviewWorkflow } from './workflow.js';
-import { allowWebRead, evolutionIsOpen, firstLink, formatDigest, isWebhookPath, parseIncoming, selectNew, whatsAppText, looksLikeCode, parseReview, type Article } from './logic.js';
+import { allowWebRead, evolutionIsOpen, firstLink, formatDigest, isWebhookPath, parseIncoming, selectNew, whatsAppText, looksLikeCode, looksLikeGithubToken, parseRepoTarget, parseReview, type Article } from './logic.js';
 import { AccountStore } from './accounts.js';
-import { handleSetup } from './setup-web.js';
+import { handleGithubSetup, handleSetup } from './setup-web.js';
+import { applyFix, cancelPending, formatDir, githubTools, prepareFix, readRepo, reviewFile, reviewPull, takePending, type GitPull } from './codegenius-github.js';
 import { handleGuest } from './guest.js';
 
 process.umask(0o077);
@@ -27,7 +28,7 @@ async function save(): Promise<void> {
   await writeFile(temp, JSON.stringify(state));
   await rename(temp, statePath);
 }
-const help = `*P1 Assistant*\nSend any message to chat, or send a public HTTPS link to read and discuss that page. Chats reset after one idle hour.\n\n/register — set or replace your Groq keys in a private page\n/account — see whether your primary and backup keys are set\n/deleteaccount — remove your account and current chat\n/newchat — start a fresh chat\n/latest — recent tech news\n/ask <question> — ask about indexed news or a link\n/review <code> — CodeGenius code review (or just paste a \`\`\` code block)\n/sources — approved websites\n/help — show this guide\n\nThe owner can also use /addsource, /removesource and /refresh. Owner digest: 07:00 IST.`;
+const help = `*P1 Assistant*\nSend any message to chat, or send a public HTTPS link to read and discuss that page. Chats reset after one idle hour.\n\n/register — set or replace your Groq keys in a private page\n/account — see whether your primary and backup keys are set\n/deleteaccount — remove your account and current chat\n/newchat — start a fresh chat\n/latest — recent tech news\n/ask <question> — ask about indexed news or a link\n/review <code> — CodeGenius code review (or just paste a \`\`\` code block)\n/github — link GitHub privately (/github status, /github remove)\n/repo owner/name [path] [ref] — review a file, list a folder, or review a PR (owner/name#12 or PR link)\n/fix owner/name path [instruction] — prepare a fix, then /apply to open a PR or /cancel\n/sources — approved websites\n/help — show this guide\n\nThe owner can also use /addsource, /removesource and /refresh. Owner digest: 07:00 IST.`;
 const evolution = process.env.EVOLUTION_API_URL ?? 'http://127.0.0.1:8080';
 async function evolutionReady(): Promise<boolean> {
   try {
@@ -78,11 +79,16 @@ async function runDigest(trigger: 'schedule' | 'command'): Promise<void> {
 }
 async function handle(number: string, text: string): Promise<void> {
   if (/gsk_[A-Za-z0-9_-]{10,}/.test(text)) return send(number, 'For your security, do not send API keys in chat. Send /register and use the private setup page. Rotate any key you already sent here.');
+  if (looksLikeGithubToken(text)) return send(number, 'For your security, do not send GitHub tokens in chat. Send /github and use the private setup page. Revoke the token you just sent on GitHub.');
   const [command, ...rest] = text.startsWith('/') ? text.split(/\s+/) : ['chat', text];
   const argument = rest.join(' ').trim();
   if (command === '/register') {
     const token = await accounts.issueSetup(number);
     return send(number, `*Set up your Groq keys*\nOpen this private link within 10 minutes:\n${process.env.SETUP_BASE_URL}/setup/${token}\n\nEnter a required Primary key and an optional, different Backup key. After both are checked, confirm the code I send here. Do not send keys in chat.`);
+  }
+  if (command === '/confirm' && await accounts.hasGithubPending(number)) {
+    const login = await accounts.confirmGithub(number, argument);
+    return send(number, login ? `GitHub linked as ${login}. Try /repo owner/name or /fix owner/name path.` : 'That confirmation code is invalid or expired. Send /github to start again.');
   }
   if (command === '/confirm') {
     const confirmed = await accounts.confirm(number, argument);
@@ -127,6 +133,47 @@ async function handle(number: string, text: string): Promise<void> {
   if (command === '/latest') {
     return send(number, await runNewsWorkflow({ mode: 'latest', query: '', resource: number, thread: account.thread }, account));
   }
+  if (command === '/github') {
+    const linked = await accounts.getGithub(number);
+    if (argument === 'status') return send(number, linked ? `GitHub linked as ${linked.login}.` : 'GitHub is not linked. Send /github to link it.');
+    if (argument === 'remove') { await accounts.removeGithub(number); cancelPending(number); return send(number, 'GitHub token removed from P1. You can also revoke it on GitHub.'); }
+    const token = await accounts.issueGithubSetup(number);
+    return send(number, `*Link GitHub*\nOpen this private link within 10 minutes:\n${process.env.SETUP_BASE_URL}/github-setup/${token}\n\nUse a fine-grained token limited to chosen repositories with Contents and Pull requests read/write. Then confirm the code I send here. Never send tokens in chat.`);
+  }
+  if (command === '/repo') {
+    const target = parseRepoTarget(argument);
+    if (!target) return send(number, 'Use /repo owner/name [path] [ref], /repo owner/name#12, or a GitHub PR link.');
+    const token = (await accounts.getGithub(number))?.token ?? '';
+    try {
+      if (target.pr) return send(number, await reviewPull(await newsTool<GitPull>('github_review_pr', { repo: target.repo, number: target.pr, token }), account));
+      const result = await readRepo(token, target.repo, target.path, target.ref);
+      return send(number, result.type === 'dir' ? formatDir(result) : await reviewFile(result, account));
+    } catch (error) { return send(number, `GitHub: ${error instanceof Error ? error.message.slice(0, 300) : 'request failed'}`); }
+  }
+  if (command === '/fix') {
+    const [repo = '', path = '', ...words] = argument.split(/\s+/);
+    const target = parseRepoTarget(`${repo} ${path}`);
+    if (!target?.path) return send(number, 'Use /fix owner/name path/to/file [instruction].');
+    const linked = await accounts.getGithub(number);
+    if (!linked) return send(number, 'Link GitHub first with /github so the fix can become a pull request.');
+    try {
+      const file = await readRepo(linked.token, target.repo, target.path, target.ref);
+      if (file.type !== 'file') return send(number, 'That path is a directory. Send a file path.');
+      return send(number, await prepareFix(number, file, words.join(' '), account));
+    } catch (error) { return send(number, `GitHub: ${error instanceof Error ? error.message.slice(0, 300) : 'request failed'}`); }
+  }
+  if (command === '/apply') {
+    const linked = await accounts.getGithub(number);
+    const fix = takePending(number);
+    if (!fix) return send(number, 'No pending fix, or it expired after 15 minutes. Run /fix again.');
+    if (!linked) return send(number, 'GitHub is not linked. Send /github, then run /fix again.');
+    try {
+      const pr = await applyFix(fix, linked.token);
+      console.log(JSON.stringify({ stage: 'github.pr_opened' }));
+      return send(number, `Pull request opened on ${pr.branch}:\n${pr.url}\n\nReview it and run your tests before merging. CodeGenius never merges or writes to the default branch.`);
+    } catch (error) { return send(number, `GitHub: ${error instanceof Error ? error.message.slice(0, 300) : 'request failed'}`); }
+  }
+  if (command === '/cancel') return send(number, cancelPending(number) ? 'Pending fix dropped. Nothing was written.' : 'No pending fix.');
   if (command === '/review' || (command === 'chat' && looksLikeCode(text))) {
     const review = parseReview(text);
     if (!review) return send(number, 'Send your code after /review, ideally inside a ``` code block.');
@@ -148,6 +195,8 @@ async function handle(number: string, text: string): Promise<void> {
       }
       return send(number, await runNewsWorkflow({ mode: 'web', query: question === link ? 'Summarize this page and its key facts, then cite the URL.' : question, resource: number, thread: account.thread, articles: [page] }, account));
     }
+    const linked = command === 'chat' && /github|repo|pull request|\bPR\b/i.test(question) ? await accounts.getGithub(number) : null;
+    if (linked) return send(number, await answer(`${question}\n\n(GitHub is linked as ${linked.login}. Use the GitHub tools when the user asks about a repository. Opening a pull request needs the user's /apply reply.)`, number, account.thread, account.primaryKey, account.backupKey, [], 1200, githubTools(number, linked.token, account)));
     return send(number, await runNewsWorkflow({ mode: command === '/ask' ? 'ask' : 'chat', query: question, resource: number, thread: account.thread }, account));
   }
   return send(number, 'Unknown command. Use /help.');
@@ -157,6 +206,7 @@ const webReads = new Map<string, { started: number; count: number }>();
 const server = createServer(async (request, response) => {
   if (request.url === '/health') { response.writeHead(200).end('ok'); return; }
   if (await handleSetup(request, response, accounts, send)) return;
+  if (await handleGithubSetup(request, response, accounts, send)) return;
   if (await handleGuest(request, response, runNewsWorkflow)) return;
   const received = request.url ?? '';
   if (request.method !== 'POST' || !isWebhookPath(received, process.env.WEBHOOK_SECRET!)) {

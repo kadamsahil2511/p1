@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from codegenius import CodeStore
+from github_client import GitHub, GitHubError
 from news_store import NewsStore
 from logging_utils import get_logger
 from sources import SourceRegistry, collect, probe, validate_public_url
@@ -24,6 +25,31 @@ LOGGER = get_logger("api")
 
 class SourceRequest(BaseModel):
     url: str
+
+
+class GitHubAuth(BaseModel):
+    token: str = ""
+
+
+class GitHubReadRequest(GitHubAuth):
+    repo: str
+    path: str = ""
+    ref: str = ""
+
+
+class GitHubPullRequest(GitHubAuth):
+    repo: str
+    number: int
+
+
+class GitHubFixRequest(GitHubAuth):
+    repo: str
+    path: str
+    content: str
+    branch: str
+    message: str
+    title: str
+    body: str = ""
 
 
 class ReviewRequest(BaseModel):
@@ -163,6 +189,39 @@ def create_app(registry: SourceRegistry, store: NewsStore, token: str, code_stor
         matches = code_store.search(request.code, request.language, request.question, max(1, min(request.limit, 8)))
         LOGGER.info("review.retrieved language=%s matches=%d", request.language or "auto", len(matches))
         return {"language": request.language, "question": request.question, "matches": matches}
+
+    def github_call(action, *args):
+        try:
+            return action(*args)
+        except GitHubError as error:
+            LOGGER.warning("github.failed status=%d", error.status)
+            raise HTTPException(error.status if 400 <= error.status < 600 else 502, str(error)) from error
+
+    @app.post("/github/user", dependencies=[Depends(authorized)])
+    def github_user(request: GitHubAuth) -> dict:
+        if not request.token.strip():
+            raise HTTPException(400, "GitHub token is empty.")
+        return github_call(GitHub(request.token).user)
+
+    @app.post("/github/read", dependencies=[Depends(authorized)])
+    def github_read(request: GitHubReadRequest) -> dict:
+        result = github_call(GitHub(request.token).read, request.repo, request.path, request.ref)
+        LOGGER.info("github.read type=%s", result["type"])
+        return result
+
+    @app.post("/github/pull", dependencies=[Depends(authorized)])
+    def github_pull(request: GitHubPullRequest) -> dict:
+        result = github_call(GitHub(request.token).pull, request.repo, request.number)
+        LOGGER.info("github.pull files=%d", len(result["files"]))
+        return result
+
+    @app.post("/github/fix-pr", dependencies=[Depends(authorized)])
+    def github_fix_pr(request: GitHubFixRequest) -> dict:
+        if not request.token.strip():
+            raise HTTPException(400, "Link GitHub with /github before opening a pull request.")
+        result = github_call(GitHub(request.token).open_fix_pr, request.repo, request.path, request.content, request.branch, request.message[:200], request.title[:200], request.body[:60000])
+        LOGGER.info("github.fix_pr_opened")
+        return result
 
     return app
 

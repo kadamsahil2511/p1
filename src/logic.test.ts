@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseIncoming, selectNew, formatDigest, whatsAppText, evolutionIsOpen, isWebhookPath, firstLink, allowWebRead, looksLikeCode, parseReview, guessLanguage } from './logic.js';
+import { parseIncoming, selectNew, formatDigest, whatsAppText, evolutionIsOpen, isWebhookPath, firstLink, allowWebRead, looksLikeCode, parseReview, guessLanguage, parseRepoTarget, looksLikeGithubToken, diffPreview, parseFixReply } from './logic.js';
 
 test('finds the first link and removes WhatsApp punctuation around it', () => {
   assert.equal(firstLink('Read this (https://example.com/story?q=1).'), 'https://example.com/story?q=1');
@@ -70,4 +70,24 @@ test('parses /review commands and fenced code', () => {
   assert.equal(plain?.language, 'javascript');
   assert.equal(parseReview('/review'), null);
   assert.equal(guessLanguage('public static void main(String[] a) {}'), 'java');
+});
+
+test('parses GitHub repo, file, PR shorthand and PR links', () => {
+  assert.deepEqual(parseRepoTarget('octo/demo src/app.py dev'), { repo: 'octo/demo', path: 'src/app.py', ref: 'dev' });
+  assert.deepEqual(parseRepoTarget('octo/demo'), { repo: 'octo/demo', path: '', ref: '' });
+  assert.equal(parseRepoTarget('octo/demo#12')?.pr, 12);
+  assert.deepEqual(parseRepoTarget('https://github.com/octo/demo/pull/34/files'), { repo: 'octo/demo', path: '', ref: '', pr: 34 });
+  assert.deepEqual(parseRepoTarget('https://github.com/octo/demo/blob/main/src/a.ts'), { repo: 'octo/demo', path: 'src/a.ts', ref: 'main' });
+  assert.equal(parseRepoTarget('hello there'), null);
+});
+
+test('spots GitHub tokens, builds diff previews and parses fix replies', () => {
+  assert.equal(looksLikeGithubToken('my token ghp_abcdefghijklmnopqrstuvwxyz0123'), true);
+  assert.equal(looksLikeGithubToken('github_pat_11ABCDEFG0123456789_abcdefghijkl'), true);
+  assert.equal(looksLikeGithubToken('the github page'), false);
+  assert.equal(diffPreview('a\nb\nc', 'a\nB\nc'), '@@ line 2 @@\n- b\n+ B');
+  assert.equal(diffPreview('same', 'same'), 'No changes.');
+  const fix = parseFixReply('SUMMARY: use parameterized sql query\nNOTES:\n- High: injection\n```python\nx = 1\n```');
+  assert.deepEqual(fix, { summary: 'use parameterized sql query', code: 'x = 1\n' });
+  assert.equal(parseFixReply('no code here'), null);
 });
