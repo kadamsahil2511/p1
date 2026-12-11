@@ -79,5 +79,11 @@ def scrape_page(url: str) -> str:
     return json.dumps(request_api("POST", "/web/scrape", {"url": url}))
 
 
+@mcp.tool()
+def review_code(code: str, language: str = "", question: str = "") -> str:
+    """Find coding guidelines and past bug reports relevant to a code snippet for a CodeGenius review."""
+    return json.dumps(request_api("POST", "/review", {"code": code, "language": language, "question": question}))
+
+
 if __name__ == "__main__":
     mcp.run()

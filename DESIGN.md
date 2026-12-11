@@ -771,3 +771,14 @@ The radius scale is sober and editorial — Mistral does NOT use pill buttons. `
 - Animation/transition timings not extracted; recommend 150–200ms ease for hover/focus state transitions
 - Form validation success state not explicitly captured beyond defaults
 - Sunset stripe band gradient stops are approximations — the actual values may vary slightly across pages but the visual rhythm is consistent
+
+## CodeGenius code review
+
+CodeGenius is a code review tool beside the news and link tools. Send `/review` followed by code, or paste a ``` code block in chat; messages that clearly contain code are routed to a review automatically.
+
+RAG flow:
+
+1. **Ingest.** `codegenius_kb.json` holds coding guidelines (OWASP Top 10 items, PEP 8 and Python pitfalls, JS/TS, Java and general rules) plus sample resolved bug reports marked `"demo": true`. On API start, `codegenius.py` embeds each entry as a lexical sparse vector and upserts it into its own local Qdrant collection, `codegenius`, separate from the news collection. Stable ids keep reseeding idempotent.
+2. **Retrieve.** `POST /review` (`{code, language?, question?}`) vectorizes the snippet and returns the top 4 guideline and bug report matches with ids and titles. The private MCP server exposes it as `review_code`.
+3. **Augment.** The `codegenius-review` Mastra workflow calls `review_code` and builds a prompt with the matches and the code, both marked as data.
+4. **Generate.** The agent answers with the user's own Groq key (primary, then backup) in a short WhatsApp format: bugs found with severity, why, fixed code, guidelines used, and a reminder to run tests before merging.

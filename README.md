@@ -29,7 +29,7 @@ The local `.env` can use `http://127.0.0.1:3000` for setup tests. A phone cannot
 
 Set the Evolution API instance webhook to `http://host.docker.internal:3000/webhook/<WEBHOOK_SECRET>` if Evolution runs in Docker on the same computer, or to the host's private network address on a server. Subscribe to `MESSAGES_UPSERT`. The webhook accepts inbound direct messages; groups are ignored. The Evolution API port and Mastra webhook stay private. Pair a dedicated WhatsApp number with the Evolution instance's QR code. The owner number is your personal WhatsApp number, in international digits without `+`.
 
-Commands: `/register`, `/confirm <code>`, `/account`, `/deleteaccount`, `/help`, `/newchat`, `/latest`, `/ask <question>`, `/sources`. Only the owner can use `/addsource <https-url>`, `/removesource <id>`, and `/refresh`. Any direct-message sender can register. `/register` sends a ten-minute HTTPS setup link; the page asks for a required Primary Groq key and optional, different Backup Groq key. The server checks each key against Groq's model list, then sends a confirmation code to that WhatsApp number. Only `/confirm <code>` from the same number activates the encrypted keys. A new registration replaces both keys; leaving Backup blank removes it. The bot does not accept keys in chat. Tapping the link may open WhatsApp's in-app browser, depending on the phone's settings.
+Commands: `/register`, `/confirm <code>`, `/account`, `/deleteaccount`, `/help`, `/newchat`, `/latest`, `/ask <question>`, `/review <code>`, `/sources`. Only the owner can use `/addsource <https-url>`, `/removesource <id>`, and `/refresh`. Any direct-message sender can register. `/register` sends a ten-minute HTTPS setup link; the page asks for a required Primary Groq key and optional, different Backup Groq key. The server checks each key against Groq's model list, then sends a confirmation code to that WhatsApp number. Only `/confirm <code>` from the same number activates the encrypted keys. A new registration replaces both keys; leaving Backup blank removes it. The bot does not accept keys in chat. Tapping the link may open WhatsApp's in-app browser, depending on the phone's settings.
 
 Plain messages are normal chat after registration. Each number gets separate Mastra memory; a new thread starts after one idle hour. The backup key is tried only after the primary model request fails. The existing 07:00 IST digest and shared source administration remain owner-only. `/refresh` and the schedule select only stories missing from the delivery ledger. A story enters that ledger only after Evolution accepts the WhatsApp message. The ledger, encrypted account database, Mastra SQLite memory, source registry, and Qdrant files are under `data/` and must be included in backups. Keep `ACCOUNT_ENCRYPTION_KEY` with those backups: without it, stored user keys cannot be recovered.
 
@@ -65,3 +65,14 @@ Manage secrets with `python keys.py status` and `python keys.py set GROQ_API_KEY
 ## CI/CD
 
 The [GitHub Actions workflow](.github/workflows/ci-cd.yml) runs TypeScript checks, Node tests, Python tests, and Compose validation for pushes and pull requests. A successful push to `main` syncs code to `/opt/p1`, rebuilds the Compose stack, and checks the private health endpoint. The `production` job uses a dedicated `p1deploy` SSH user and pinned server host key. Set repository secrets `DEPLOY_SSH_KEY` and `DEPLOY_KNOWN_HOSTS`; application credentials remain only in the VPS `.env`.
+
+## CodeGenius code review
+
+CodeGenius is a code review tool beside the news and link tools. Send `/review` followed by code, or paste a ``` code block in chat; messages that clearly contain code are routed to a review automatically.
+
+RAG flow:
+
+1. **Ingest.** `codegenius_kb.json` holds coding guidelines (OWASP Top 10 items, PEP 8 and Python pitfalls, JS/TS, Java and general rules) plus sample resolved bug reports marked `"demo": true`. On API start, `codegenius.py` embeds each entry as a lexical sparse vector and upserts it into its own local Qdrant collection, `codegenius`, separate from the news collection. Stable ids keep reseeding idempotent.
+2. **Retrieve.** `POST /review` (`{code, language?, question?}`) vectorizes the snippet and returns the top 4 guideline and bug report matches with ids and titles. The private MCP server exposes it as `review_code`.
+3. **Augment.** The `codegenius-review` Mastra workflow calls `review_code` and builds a prompt with the matches and the code, both marked as data.
+4. **Generate.** The agent answers with the user's own Groq key (primary, then backup) in a short WhatsApp format: bugs found with severity, why, fixed code, guidelines used, and a reminder to run tests before merging.

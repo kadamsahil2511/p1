@@ -1,0 +1,306 @@
+[
+  {
+    "id": "sec-sql-injection",
+    "kind": "guideline",
+    "title": "SQL injection: never build queries with string concatenation",
+    "language": "any",
+    "text": "OWASP A03 Injection. Building SQL with + or f-strings or format from user input lets attackers change the query. Use parameterized queries or prepared statements: cursor.execute('SELECT * FROM users WHERE name = %s', (name,)). Applies to execute, query, raw SQL, SELECT, INSERT, UPDATE, DELETE, WHERE."
+  },
+  {
+    "id": "sec-hardcoded-secrets",
+    "kind": "guideline",
+    "title": "Hardcoded secrets: keep passwords and API keys out of code",
+    "language": "any",
+    "text": "OWASP A07 / CWE-798. Passwords, tokens, api_key, secret, password = '...' literals in source end up in git history. Load them from environment variables or a secrets manager (os.environ, process.env, dotenv) and rotate any leaked value."
+  },
+  {
+    "id": "sec-xss",
+    "kind": "guideline",
+    "title": "XSS: escape output and avoid innerHTML with user data",
+    "language": "javascript",
+    "text": "OWASP A03 Cross-site scripting. Assigning user input to innerHTML, document.write or dangerouslySetInnerHTML runs injected scripts. Use textContent, framework escaping, or sanitize with DOMPurify."
+  },
+  {
+    "id": "sec-command-injection",
+    "kind": "guideline",
+    "title": "Command injection: no shell=True or os.system with user input",
+    "language": "any",
+    "text": "OWASP A03 Injection. os.system, subprocess with shell=True, exec, child_process.exec with concatenated input lets attackers run commands. Pass an argument list (subprocess.run(['ls', path])) and validate input."
+  },
+  {
+    "id": "sec-eval",
+    "kind": "guideline",
+    "title": "Avoid eval and exec on untrusted input",
+    "language": "any",
+    "text": "eval(), exec(), new Function() and pickle.loads on untrusted data allow remote code execution. Use json.loads, ast.literal_eval or a proper parser."
+  },
+  {
+    "id": "sec-path-traversal",
+    "kind": "guideline",
+    "title": "Path traversal: validate file paths from users",
+    "language": "any",
+    "text": "OWASP A01 Broken access control. open(base + filename) with ../ lets users read any file. Resolve the path and check it stays inside the allowed directory."
+  },
+  {
+    "id": "sec-weak-hash",
+    "kind": "guideline",
+    "title": "Use strong password hashing, not MD5 or SHA1",
+    "language": "any",
+    "text": "OWASP A02 Cryptographic failures. md5, sha1 or plain sha256 for passwords is crackable. Use bcrypt, argon2 or scrypt with a salt. Never store plaintext passwords."
+  },
+  {
+    "id": "sec-input-validation",
+    "kind": "guideline",
+    "title": "Validate and sanitize all external input",
+    "language": "any",
+    "text": "Treat request params, form data, files and headers as untrusted. Check type, length, range and format at the boundary; reject rather than fix bad input."
+  },
+  {
+    "id": "sec-ssrf",
+    "kind": "guideline",
+    "title": "SSRF: restrict server-side requests to allowed hosts",
+    "language": "any",
+    "text": "OWASP A10. Fetching a user-supplied URL with requests.get or fetch can reach internal services like 169.254.169.254. Allowlist hosts and block private IPs."
+  },
+  {
+    "id": "sec-logging-secrets",
+    "kind": "guideline",
+    "title": "Do not log secrets or personal data",
+    "language": "any",
+    "text": "print or logger calls that include password, token or card numbers leak them into logs. Mask or omit sensitive fields."
+  },
+  {
+    "id": "py-mutable-default",
+    "kind": "guideline",
+    "title": "Python: mutable default arguments are shared between calls",
+    "language": "python",
+    "text": "def f(items=[]) or def f(d={}) reuses the same list or dict on every call, so data leaks between calls. Use None and create inside: def f(items=None): items = items or []."
+  },
+  {
+    "id": "py-bare-except",
+    "kind": "guideline",
+    "title": "Python: avoid bare except and swallowing errors",
+    "language": "python",
+    "text": "except: or except Exception: pass hides bugs and catches KeyboardInterrupt and SystemExit. Catch specific exceptions and log or re-raise."
+  },
+  {
+    "id": "py-pep8-naming",
+    "kind": "guideline",
+    "title": "PEP 8: naming and layout",
+    "language": "python",
+    "text": "Use snake_case for functions and variables, CapWords for classes, UPPER_CASE for constants, 4-space indentation, lines under 79-99 chars, and two blank lines between top-level defs."
+  },
+  {
+    "id": "py-is-vs-eq",
+    "kind": "guideline",
+    "title": "Python: use == for values and is only for None",
+    "language": "python",
+    "text": "x is 'abc' or x is 5 compares identity and fails unpredictably. Use == for value comparison and is only for None, True, False singletons."
+  },
+  {
+    "id": "py-with-open",
+    "kind": "guideline",
+    "title": "Python: open files with a context manager",
+    "language": "python",
+    "text": "f = open(path) without close leaks file handles. Use with open(path) as f: so the file closes even on errors."
+  },
+  {
+    "id": "py-modify-while-iterating",
+    "kind": "guideline",
+    "title": "Python: do not modify a list while iterating over it",
+    "language": "python",
+    "text": "Removing items inside for x in items: items.remove(x) skips elements. Iterate over a copy or build a new list with a comprehension."
+  },
+  {
+    "id": "js-strict-equality",
+    "kind": "guideline",
+    "title": "JS/TS: use === instead of ==",
+    "language": "javascript",
+    "text": "== does type coercion so 0 == '' and null == undefined are true. Use === and !== for predictable comparisons."
+  },
+  {
+    "id": "js-unhandled-promise",
+    "kind": "guideline",
+    "title": "JS/TS: handle promise rejections and await async calls",
+    "language": "javascript",
+    "text": "Calling an async function without await or .catch causes unhandled promise rejections and race conditions. await inside try/catch, or add .catch, and use Promise.all for parallel work."
+  },
+  {
+    "id": "js-var-hoisting",
+    "kind": "guideline",
+    "title": "JS: use let and const, not var",
+    "language": "javascript",
+    "text": "var is function-scoped and hoisted, so loops with closures capture the last value and variables are usable before declaration. Use const by default and let when reassigning."
+  },
+  {
+    "id": "js-any-type",
+    "kind": "guideline",
+    "title": "TypeScript: avoid any and enable strict mode",
+    "language": "typescript",
+    "text": "any disables type checking. Use unknown with narrowing, proper interfaces, and strict: true in tsconfig."
+  },
+  {
+    "id": "js-null-check",
+    "kind": "guideline",
+    "title": "JS/TS: guard against null and undefined",
+    "language": "javascript",
+    "text": "Accessing obj.prop when obj may be undefined throws TypeError. Use optional chaining obj?.prop and nullish coalescing ?? for defaults."
+  },
+  {
+    "id": "java-null-handling",
+    "kind": "guideline",
+    "title": "Java: avoid NullPointerException",
+    "language": "java",
+    "text": "Calling methods on possibly null references throws NullPointerException. Check for null, use Optional for return values, and Objects.requireNonNull for arguments."
+  },
+  {
+    "id": "java-resource-leak",
+    "kind": "guideline",
+    "title": "Java: close resources with try-with-resources",
+    "language": "java",
+    "text": "Connection, Statement, ResultSet, FileInputStream, Scanner left open leak resources. Use try (var c = ds.getConnection()) { ... } so they close automatically."
+  },
+  {
+    "id": "java-string-equals",
+    "kind": "guideline",
+    "title": "Java: compare strings with equals, not ==",
+    "language": "java",
+    "text": "== compares object references so two equal strings can be false. Use a.equals(b) or Objects.equals(a, b)."
+  },
+  {
+    "id": "java-prepared-statement",
+    "kind": "guideline",
+    "title": "Java: use PreparedStatement for SQL",
+    "language": "java",
+    "text": "Statement.executeQuery with concatenated strings is SQL injection. Use PreparedStatement with ? placeholders and setString."
+  },
+  {
+    "id": "gen-off-by-one",
+    "kind": "guideline",
+    "title": "Off-by-one errors in loops and indexes",
+    "language": "any",
+    "text": "Using <= length, range(len(a)+1) or starting at 1 reads past the end or skips the first element. Indexes run from 0 to length - 1; prefer for-each loops."
+  },
+  {
+    "id": "gen-division-zero",
+    "kind": "guideline",
+    "title": "Guard against division by zero",
+    "language": "any",
+    "text": "Dividing by a count or length that can be 0 raises ZeroDivisionError or yields Infinity/NaN. Check the denominator first."
+  },
+  {
+    "id": "gen-magic-numbers",
+    "kind": "guideline",
+    "title": "Avoid magic numbers and duplicated logic",
+    "language": "any",
+    "text": "Unnamed literals and copy-pasted blocks make code hard to change. Use named constants and extract functions (DRY)."
+  },
+  {
+    "id": "gen-error-messages",
+    "kind": "guideline",
+    "title": "Return clear errors and fail fast",
+    "language": "any",
+    "text": "Silently returning None or -1 on failure hides bugs. Raise or throw a descriptive error and handle it where it can be fixed."
+  },
+  {
+    "id": "gen-concurrency",
+    "kind": "guideline",
+    "title": "Protect shared state in concurrent code",
+    "language": "any",
+    "text": "Threads or async tasks updating the same counter or dict without a lock cause race conditions. Use locks, atomic operations or immutable data."
+  },
+  {
+    "id": "gen-n-plus-one",
+    "kind": "guideline",
+    "title": "Avoid N+1 database queries",
+    "language": "any",
+    "text": "Running a query inside a loop for every row is slow. Fetch related data in one query with a JOIN, IN clause or ORM select_related / include."
+  },
+  {
+    "id": "gen-tests",
+    "kind": "guideline",
+    "title": "Add tests for bug fixes and edge cases",
+    "language": "any",
+    "text": "Every fix should come with a unit test that fails before and passes after, covering empty input, null, boundaries and error paths."
+  },
+  {
+    "id": "bug-login-sqli",
+    "kind": "bug_report",
+    "title": "Login bypass via SQL injection",
+    "language": "python",
+    "text": "Symptom: Users could log in with ' OR '1'='1 as the password. Root cause: Query built with f-string: f\"SELECT * FROM users WHERE name='{u}' AND pw='{p}'\". Fix: Switched to cursor.execute with %s parameters and hashed passwords with bcrypt.",
+    "demo": true
+  },
+  {
+    "id": "bug-leaked-db-password",
+    "kind": "bug_report",
+    "title": "Database password leaked in public repo",
+    "language": "python",
+    "text": "Symptom: Credentials found in GitHub; database accessed by unknown IP. Root cause: DB_PASSWORD = 'admin123' hardcoded in settings.py and committed. Fix: Moved to environment variable, rotated the password, added secret scanning.",
+    "demo": true
+  },
+  {
+    "id": "bug-shared-cart",
+    "kind": "bug_report",
+    "title": "Shopping cart items appearing for other users",
+    "language": "python",
+    "text": "Symptom: New sessions showed items from previous customers. Root cause: def add_item(item, cart=[]) mutable default list shared across calls. Fix: Default changed to None and a new list created per call.",
+    "demo": true
+  },
+  {
+    "id": "bug-comment-xss",
+    "kind": "bug_report",
+    "title": "Stored XSS in comment section",
+    "language": "javascript",
+    "text": "Symptom: Script tags in comments ran in other users' browsers. Root cause: Comments rendered with element.innerHTML = comment.text. Fix: Rendered with textContent and sanitized server-side.",
+    "demo": true
+  },
+  {
+    "id": "bug-silent-payment",
+    "kind": "bug_report",
+    "title": "Payments failing silently",
+    "language": "javascript",
+    "text": "Symptom: Orders marked paid even when the payment API failed. Root cause: chargeCard() called without await so rejections were never caught. Fix: Added await inside try/catch and only marked paid on success.",
+    "demo": true
+  },
+  {
+    "id": "bug-last-row-skipped",
+    "kind": "bug_report",
+    "title": "Report missing the last row",
+    "language": "java",
+    "text": "Symptom: Monthly report always dropped the final record. Root cause: Loop used i < list.size() - 1 (off-by-one). Fix: Changed to for-each loop and added a boundary test.",
+    "demo": true
+  },
+  {
+    "id": "bug-connection-pool",
+    "kind": "bug_report",
+    "title": "Connection pool exhausted under load",
+    "language": "java",
+    "text": "Symptom: App hung after a few hundred requests with 'too many connections'. Root cause: JDBC Connection and ResultSet never closed in a finally block. Fix: Used try-with-resources for Connection, PreparedStatement and ResultSet.",
+    "demo": true
+  },
+  {
+    "id": "bug-file-delete-rce",
+    "kind": "bug_report",
+    "title": "Remote command execution in file cleanup endpoint",
+    "language": "python",
+    "text": "Symptom: Attacker ran shell commands via the filename parameter. Root cause: os.system('rm ' + filename) with user input. Fix: Used os.remove on a validated path inside the uploads directory.",
+    "demo": true
+  },
+  {
+    "id": "bug-zero-avg",
+    "kind": "bug_report",
+    "title": "Crash on empty class average",
+    "language": "python",
+    "text": "Symptom: Dashboard threw ZeroDivisionError for new classes. Root cause: sum(marks) / len(marks) with an empty list. Fix: Return 0 or None when the list is empty and added a test.",
+    "demo": true
+  },
+  {
+    "id": "bug-role-compare",
+    "kind": "bug_report",
+    "title": "Admin check always false",
+    "language": "javascript",
+    "text": "Symptom: Admins could not open the admin panel after a refactor. Root cause: role compared with == against a number vs string mix and a typo; later fixed with strict typing. Fix: Used === with a typed enum Role and added unit tests.",
+    "demo": true
+  }
+]

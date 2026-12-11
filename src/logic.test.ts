@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseIncoming, selectNew, formatDigest, whatsAppText, evolutionIsOpen, isWebhookPath, firstLink, allowWebRead } from './logic.js';
+import { parseIncoming, selectNew, formatDigest, whatsAppText, evolutionIsOpen, isWebhookPath, firstLink, allowWebRead, looksLikeCode, parseReview, guessLanguage } from './logic.js';
 
 test('finds the first link and removes WhatsApp punctuation around it', () => {
   assert.equal(firstLink('Read this (https://example.com/story?q=1).'), 'https://example.com/story?q=1');
@@ -53,4 +53,21 @@ test('digest excludes old articles and repeats within one batch', () => {
 
 test('converts model Markdown to WhatsApp syntax', () => {
   assert.equal(whatsAppText('**Headline** [Read](https://example.com)'), '*Headline* Read: https://example.com');
+});
+
+test('routes fenced or obvious code to CodeGenius review', () => {
+  assert.equal(looksLikeCode('```py\nprint(1)\n```'), true);
+  assert.equal(looksLikeCode('def login(user):\n    q = "SELECT * FROM users WHERE name=" + user\n    return db.execute(q)'), true);
+  assert.equal(looksLikeCode('What is new in AI today?'), false);
+  assert.equal(looksLikeCode('Hi there\nhow are you\nsee you soon'), false);
+});
+
+test('parses /review commands and fenced code', () => {
+  const fenced = parseReview('/review is this safe?\n```python\nPASSWORD = "admin123"\n```');
+  assert.deepEqual(fenced, { code: 'PASSWORD = "admin123"', language: 'python', question: 'is this safe?' });
+  const plain = parseReview('/review const x = a == b;');
+  assert.equal(plain?.code, 'const x = a == b;');
+  assert.equal(plain?.language, 'javascript');
+  assert.equal(parseReview('/review'), null);
+  assert.equal(guessLanguage('public static void main(String[] a) {}'), 'java');
 });

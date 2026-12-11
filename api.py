@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
+from codegenius import CodeStore
 from news_store import NewsStore
 from logging_utils import get_logger
 from sources import SourceRegistry, collect, probe, validate_public_url
@@ -25,8 +26,16 @@ class SourceRequest(BaseModel):
     url: str
 
 
-def create_app(registry: SourceRegistry, store: NewsStore, token: str) -> FastAPI:
+class ReviewRequest(BaseModel):
+    code: str
+    language: str = ""
+    question: str = ""
+    limit: int = 4
+
+
+def create_app(registry: SourceRegistry, store: NewsStore, token: str, code_store: CodeStore | None = None) -> FastAPI:
     app = FastAPI(title="P1 API")
+    code_store = code_store or CodeStore(store.client)
     refresh_lock = threading.Lock()
 
     def authorized(authorization: str = Header(default="")) -> None:
@@ -144,6 +153,16 @@ def create_app(registry: SourceRegistry, store: NewsStore, token: str) -> FastAP
         articles = store.search(query, max(1, min(limit, 20)))
         LOGGER.info("articles.search results=%d", len(articles))
         return articles
+
+    @app.post("/review", dependencies=[Depends(authorized)])
+    def review(request: ReviewRequest) -> dict:
+        if not request.code.strip():
+            raise HTTPException(400, "Code to review is empty.")
+        if len(request.code) > 20000:
+            raise HTTPException(400, "Code is too long to review; send under 20,000 characters.")
+        matches = code_store.search(request.code, request.language, request.question, max(1, min(request.limit, 8)))
+        LOGGER.info("review.retrieved language=%s matches=%d", request.language or "auto", len(matches))
+        return {"language": request.language, "question": request.question, "matches": matches}
 
     return app
 

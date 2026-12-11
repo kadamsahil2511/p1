@@ -73,3 +73,42 @@ export function formatDigest(day: string, stories: { title: string; summary: str
 export function whatsAppText(text: string): string {
   return text.replace(/\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)/g, '$1: $2').replace(/\*\*([^*\n]+)\*\*/g, '*$1*');
 }
+
+export type ReviewRequest = { code: string; language: string; question: string };
+
+const codeSignals = [
+  /^\s*(def|class|import|from\s+\S+\s+import|return|async\s+def)\b/m,
+  /^\s*(function|const|let|var|export|interface|type)\s+\w+/m,
+  /^\s*(public|private|protected|static)\s+[\w<>[\]]+\s+\w+\s*\(/m,
+  /^\s*#include\s*</m,
+  /=>\s*[{(]/,
+  /;\s*$/m,
+  /^\s*}\s*$/m,
+  /\b(SELECT|INSERT|UPDATE|DELETE)\b[\s\S]*\b(FROM|INTO|SET|WHERE)\b/,
+];
+
+export function looksLikeCode(text: string): boolean {
+  if (/```[\s\S]*?```/.test(text)) return true;
+  const lines = text.split('\n').filter(line => line.trim());
+  if (lines.length < 3) return false;
+  return codeSignals.filter(signal => signal.test(text)).length >= 2;
+}
+
+export function guessLanguage(code: string, hint = ''): string {
+  const known = hint.trim().toLowerCase();
+  if (known) return ({ py: 'python', js: 'javascript', ts: 'typescript', node: 'javascript' } as Record<string, string>)[known] ?? known;
+  if (/^\s*(def |import |from \S+ import |print\()/m.test(code)) return 'python';
+  if (/^\s*(public|private)\s+(static\s+)?(class|void|[A-Z]\w*)/m.test(code) || /System\.out\.println/.test(code)) return 'java';
+  if (/:\s*(string|number|boolean)\b|^\s*interface\s+\w+/m.test(code)) return 'typescript';
+  if (/\b(const|let|var|function)\b|=>|console\.log/.test(code)) return 'javascript';
+  return '';
+}
+
+export function parseReview(text: string): ReviewRequest | null {
+  const body = text.replace(/^\/review\b/i, '').trim();
+  const fence = /```([\w+-]*)[^\S\n]*\n?([\s\S]*?)```/.exec(body);
+  const code = (fence ? fence[2] : body).trim();
+  if (!code) return null;
+  const question = fence ? (body.slice(0, fence.index) + ' ' + body.slice(fence.index + fence[0].length)).trim() : '';
+  return { code: code.slice(0, 6000), language: guessLanguage(code, fence?.[1] ?? ''), question };
+}

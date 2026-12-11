@@ -2,8 +2,8 @@ import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { newsTool, disconnectMcp, clearThread } from './agent.js';
-import { runNewsWorkflow } from './workflow.js';
-import { allowWebRead, evolutionIsOpen, firstLink, formatDigest, isWebhookPath, parseIncoming, selectNew, whatsAppText, type Article } from './logic.js';
+import { runNewsWorkflow, runReviewWorkflow } from './workflow.js';
+import { allowWebRead, evolutionIsOpen, firstLink, formatDigest, isWebhookPath, parseIncoming, selectNew, whatsAppText, looksLikeCode, parseReview, type Article } from './logic.js';
 import { AccountStore } from './accounts.js';
 import { handleSetup } from './setup-web.js';
 import { handleGuest } from './guest.js';
@@ -27,7 +27,7 @@ async function save(): Promise<void> {
   await writeFile(temp, JSON.stringify(state));
   await rename(temp, statePath);
 }
-const help = `*P1 Assistant*\nSend any message to chat, or send a public HTTPS link to read and discuss that page. Chats reset after one idle hour.\n\n/register — set or replace your Groq keys in a private page\n/account — see whether your primary and backup keys are set\n/deleteaccount — remove your account and current chat\n/newchat — start a fresh chat\n/latest — recent tech news\n/ask <question> — ask about indexed news or a link\n/sources — approved websites\n/help — show this guide\n\nThe owner can also use /addsource, /removesource and /refresh. Owner digest: 07:00 IST.`;
+const help = `*P1 Assistant*\nSend any message to chat, or send a public HTTPS link to read and discuss that page. Chats reset after one idle hour.\n\n/register — set or replace your Groq keys in a private page\n/account — see whether your primary and backup keys are set\n/deleteaccount — remove your account and current chat\n/newchat — start a fresh chat\n/latest — recent tech news\n/ask <question> — ask about indexed news or a link\n/review <code> — CodeGenius code review (or just paste a \`\`\` code block)\n/sources — approved websites\n/help — show this guide\n\nThe owner can also use /addsource, /removesource and /refresh. Owner digest: 07:00 IST.`;
 const evolution = process.env.EVOLUTION_API_URL ?? 'http://127.0.0.1:8080';
 async function evolutionReady(): Promise<boolean> {
   try {
@@ -126,6 +126,12 @@ async function handle(number: string, text: string): Promise<void> {
   }
   if (command === '/latest') {
     return send(number, await runNewsWorkflow({ mode: 'latest', query: '', resource: number, thread: account.thread }, account));
+  }
+  if (command === '/review' || (command === 'chat' && looksLikeCode(text))) {
+    const review = parseReview(text);
+    if (!review) return send(number, 'Send your code after /review, ideally inside a ``` code block.');
+    console.log(JSON.stringify({ stage: 'review.start', language: review.language || 'auto', chars: review.code.length }));
+    return send(number, await runReviewWorkflow({ ...review, resource: number, thread: account.thread }, account));
   }
   if (command === '/ask' || command === 'chat') {
     const question = command === 'chat' ? text : argument;
