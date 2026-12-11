@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { answer, newsTool, disconnectMcp, clearThread } from './agent.js';
+import { answer, attachGithubDevTools, newsTool, disconnectMcp, clearThread } from './agent.js';
 import { runNewsWorkflow, runReviewWorkflow } from './workflow.js';
 import { allowWebRead, evolutionIsOpen, firstLink, formatDigest, isWebhookPath, parseIncoming, selectNew, whatsAppText, looksLikeCode, looksLikeGithubToken, parseRepoTarget, parseReview, redactSecrets, splitWhatsAppText, type Article } from './logic.js';
 import { AccountStore } from './accounts.js';
@@ -10,6 +10,9 @@ import { parsePrLink, ReviewQueue, verifySignature } from './pr-review-core.js';
 import { handleGithubSetup, handleSetup } from './setup-web.js';
 import { applyFix, formatDir, githubTools, prepareFix, readRepo, reviewFile, reviewPull, runApply, type GitPull } from './codegenius-github.js';
 import { handleGuest } from './guest.js';
+import { ActionStore, parseConfirmation } from './action-gate.js';
+import { confirmPending, githubChatPattern } from './github-dev-tools.js';
+import { createGitHubOps } from './github-ops.js';
 
 process.umask(0o077);
 const required = ['GROQ_API_KEY', 'ACCOUNT_ENCRYPTION_KEY', 'SETUP_BASE_URL', 'P1_API_TOKEN', 'EVOLUTION_API_KEY', 'EVOLUTION_INSTANCE', 'WHATSAPP_OWNER_NUMBER', 'WEBHOOK_SECRET'];
@@ -24,13 +27,19 @@ try { state = JSON.parse(await readFile(statePath, 'utf8')); }
 catch (error: any) { if (error.code !== 'ENOENT') throw error; state = { thread: randomUUID(), lastActive: 0, delivered: [], handled: [], lastSchedule: '' }; }
 const accounts = new AccountStore(`${dataDir}/accounts.db`, process.env.ACCOUNT_ENCRYPTION_KEY!);
 await accounts.init();
+const actions = new ActionStore(`${dataDir}/accounts.db`, process.env.ACCOUNT_ENCRYPTION_KEY!);
+await actions.init();
+async function linkedOps(who: string) {
+  const linked = await accounts.getGithub(who);
+  return linked ? createGitHubOps(linked.token) : null;
+}
 await accounts.ensureOwner(owner, process.env.GROQ_API_KEY!, process.env.GROQ_BACKUP_API_KEY ?? '', state.thread, state.lastActive);
 async function save(): Promise<void> {
   const temp = `${statePath}.${process.pid}.tmp`;
   await writeFile(temp, JSON.stringify(state));
   await rename(temp, statePath);
 }
-const help = `*P1 Assistant*\nSend any message to chat, or send a public HTTPS link to read and discuss that page. Chats reset after one idle hour.\n\n/register — set or replace your Groq keys in a private page\n/account — see whether your primary and backup keys are set\n/deleteaccount — remove your account and current chat\n/newchat — start a fresh chat\n/latest — recent tech news\n/ask <question> — ask about indexed news or a link\n/review <code> — CodeGenius code review (or just paste a \`\`\` code block)\n/github — link GitHub privately (/github status, /github remove)\n/repo owner/name [path] [ref] — review a file, list a folder, or review a PR (owner/name#12 or PR link)\n/fix owner/name path [instruction] — prepare a fix, then /apply to open a PR or /cancel\n/watch owner/repo — auto-review new and updated PRs (/unwatch owner/repo, /watching)\n/prreview <PR link> — post a full review on a PR now\nYou can also just ask, e.g. "review this PR <link>" or "watch my repo owner/repo".\n/sources — approved websites\n/help — show this guide\n\nThe owner can also use /addsource, /removesource and /refresh. Owner digest: 07:00 IST.`;
+const help = `*P1 Assistant*\nSend any message to chat, or send a public HTTPS link to read and discuss that page. Chats reset after one idle hour.\n\n/register — set or replace your Groq keys in a private page\n/account — see whether your primary and backup keys are set\n/deleteaccount — remove your account and current chat\n/newchat — start a fresh chat\n/latest — recent tech news\n/ask <question> — ask about indexed news or a link\n/review <code> — CodeGenius code review (or just paste a \`\`\` code block)\n/github — link GitHub privately (/github status, /github remove)\n/repo owner/name [path] [ref] — review a file, list a folder, or review a PR (owner/name#12 or PR link)\n/fix owner/name path [instruction] — prepare a fix, then /apply to open a PR or /cancel\n/watch owner/repo — auto-review new and updated PRs (/unwatch owner/repo, /watching)\n/prreview <PR link> — post a full review on a PR now\nYou can also just ask, e.g. "review this PR <link>" or "watch my repo owner/repo".\nAsk in chat to merge a PR, open an issue, check CI, manage branches, or make a release. Merge, close, delete, approve, release, and commits to the default branch wait until you reply yes or no.\n/confirm-action <id> — confirm one staged GitHub action\n/sources — approved websites\n/help — show this guide\n\nThe owner can also use /addsource, /removesource and /refresh. Owner digest: 07:00 IST.`;
 const evolution = process.env.EVOLUTION_API_URL ?? 'http://127.0.0.1:8080';
 async function evolutionReady(): Promise<boolean> {
   try {
@@ -110,6 +119,16 @@ async function handle(number: string, text: string): Promise<void> {
     return send(number, 'Your account and current chat were removed. Use /register to start again.');
   }
   if (!account) return send(number, 'Welcome to P1 Assistant. Send /register to set your own Groq key, then I can chat and answer questions.');
+  if (parseConfirmation(text)) {
+    const pending = await confirmPending(number, text, actions, await linkedOps(number));
+    if (pending.handled) {
+      console.log(JSON.stringify({ stage: 'github.confirmation' }));
+      account.lastActive = Date.now();
+      await accounts.saveSession(number, account.thread, account.lastActive);
+      if (number === owner) { state.thread = account.thread; state.lastActive = account.lastActive; await save(); }
+      return send(number, pending.text);
+    }
+  }
   const now = Date.now();
   if (command === '/newchat' || (account.lastActive && now - account.lastActive >= 3_600_000)) {
     await clearThread(account.thread);
@@ -195,10 +214,10 @@ async function handle(number: string, text: string): Promise<void> {
   if (command === '/ask' || command === 'chat') {
     const question = command === 'chat' ? text : argument;
     if (!question) return send(number, 'Send a question after /ask.');
-    const linked = command === 'chat' && /github|repo|pull request|\bPR\b|watch/i.test(question) ? await accounts.getGithub(number) : null;
+    const linked = command === 'chat' && githubChatPattern.test(question) ? await accounts.getGithub(number) : null;
     if (linked) {
-      const tools = { ...githubTools(number, linked.token, account, accounts), ...prReviewTools(number, linked.token, account, accounts, (repo, pr) => queuePrReview(number, repo, pr, false)) };
-      return send(number, await answer(`${question}\n\n(GitHub is linked as ${linked.login}. Use the GitHub tools when the user asks about a repository, watching repos or reviewing a pull request. Opening a fix pull request needs the user's /fix and /apply commands.)`, number, account.thread, account.primaryKey, account.backupKey, [], 1200, tools));
+      const tools = attachGithubDevTools(number, createGitHubOps(linked.token), actions, { ...githubTools(number, linked.token, account, accounts), ...prReviewTools(number, linked.token, account, accounts, (repo, pr) => queuePrReview(number, repo, pr, false)) });
+      return send(number, await answer(`${question}\n\n(GitHub is linked as ${linked.login}. Use the GitHub tools when the user asks about a repository, pull request, issue, branch, commit, checks, release, or review thread. Opening a fix pull request needs /fix and /apply. Merging, closing, deleting, approving, releasing, and committing to the default branch only stage a confirmation. Do not claim those are done.)`, number, account.thread, account.primaryKey, account.backupKey, [], 1200, tools));
     }
     const link = firstLink(question);
     if (link) {
@@ -300,4 +319,4 @@ async function schedule(): Promise<void> {
 }
 setInterval(() => void schedule(), 60_000);
 void schedule();
-process.on('SIGTERM', () => { server.close(); void disconnectMcp(); void accounts.close(); });
+process.on('SIGTERM', () => { server.close(); void disconnectMcp(); void accounts.close(); void actions.close(); });

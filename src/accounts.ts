@@ -21,6 +21,7 @@ export class AccountStore {
     await this.db.execute('CREATE TABLE IF NOT EXISTS github_setup (hash TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, token TEXT, login TEXT, code_hash TEXT, attempts INTEGER NOT NULL DEFAULT 0)');
     await this.db.execute('CREATE TABLE IF NOT EXISTS pending_fixes (number TEXT PRIMARY KEY, id TEXT NOT NULL, repo TEXT NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL, summary TEXT NOT NULL, notes TEXT NOT NULL, titles TEXT NOT NULL, expires INTEGER NOT NULL)');
     await this.db.execute({ sql: 'DELETE FROM pending_fixes WHERE expires <= ?', args: [Date.now()] });
+    await this.db.execute('CREATE TABLE IF NOT EXISTS pending_actions (number TEXT PRIMARY KEY, id TEXT NOT NULL, payload TEXT NOT NULL, expires INTEGER NOT NULL)');
     await this.db.execute('CREATE TABLE IF NOT EXISTS repo_watches (repo TEXT PRIMARY KEY, number TEXT NOT NULL, hook_id INTEGER NOT NULL, secret TEXT NOT NULL, created INTEGER NOT NULL)');
   }
 
