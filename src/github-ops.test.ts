@@ -9,6 +9,7 @@ const ops: [keyof GitHubOps, string, Record<string, unknown> | undefined][] = [
   ['getDefaultBranch', 'get_default_branch', { repo: 'octo/demo' }],
   ['listRepos', 'list_repos', undefined],
   ['listCommits', 'list_commits', { repo: 'octo/demo', ref: 'main', limit: 5 }],
+  ['listPrs', 'list_prs', { repo: 'octo/demo', state: 'open' }],
   ['compare', 'compare', { repo: 'octo/demo', base: 'main', head: 'feature' }],
   ['getTree', 'get_tree', { repo: 'octo/demo', ref: 'main' }],
   ['readFiles', 'read_files', { repo: 'octo/demo', paths: ['a.txt'], ref: 'main' }],

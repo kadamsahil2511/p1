@@ -550,6 +550,35 @@ def list_commits(token: str, repo: str, ref: str | None = None, limit: int = 30)
     return {"commits": commits}
 
 
+def list_prs(token: str, repo: str, state: str = "open") -> dict:
+    repo = check_repo(repo)
+    if not isinstance(state, str) or state not in {"open", "closed", "all"}:
+        raise GitHubError(400, "Invalid pull request state.")
+    body = _as_list(_exchange(token, "GET", f"/repos/{repo}/pulls", params={"state": state, "per_page": 30}))
+    pulls = []
+    for item in body:
+        if not isinstance(item, dict):
+            continue
+        number = item.get("number")
+        if isinstance(number, bool) or not isinstance(number, int):
+            continue
+        title = item.get("title") if isinstance(item.get("title"), str) else ""
+        head = item.get("head") if isinstance(item.get("head"), dict) else {}
+        base = item.get("base") if isinstance(item.get("base"), dict) else {}
+        user = item.get("user") if isinstance(item.get("user"), dict) else {}
+        pulls.append({
+            "number": number,
+            "title": redact(title),
+            "state": item.get("state") if isinstance(item.get("state"), str) else state,
+            "url": item.get("html_url") if isinstance(item.get("html_url"), str) else "",
+            "draft": bool(item.get("draft")),
+            "user": user.get("login") if isinstance(user.get("login"), str) else "",
+            "head": head.get("ref") if isinstance(head.get("ref"), str) else "",
+            "base": base.get("ref") if isinstance(base.get("ref"), str) else "",
+        })
+    return {"pulls": pulls}
+
+
 def compare(token: str, repo: str, base: str, head: str) -> dict:
     repo = check_repo(repo)
     base, head = _check_ref(base), _check_ref(head)
@@ -936,6 +965,7 @@ OPERATIONS = (
     "get_default_branch",
     "list_repos",
     "list_commits",
+    "list_prs",
     "compare",
     "get_tree",
     "read_files",

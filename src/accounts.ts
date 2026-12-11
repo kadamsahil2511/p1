@@ -212,6 +212,20 @@ export class AccountStore {
     });
   }
 
+  private fixFromRow(row: Record<string, unknown>): { id: string; repo: string; path: string; content: string; summary: string; notes: string; titles: string[]; expires: number } {
+    const titles = JSON.parse(String(row.titles));
+    return {
+      id: String(row.id), repo: String(row.repo), path: String(row.path), content: this.decrypt(String(row.content)),
+      summary: String(row.summary), notes: this.decrypt(String(row.notes)), titles: Array.isArray(titles) ? titles.map(String) : [], expires: Number(row.expires),
+    };
+  }
+
+  async peekFix(number: string, _now = Date.now()): Promise<{ id: string; repo: string; path: string; content: string; summary: string; notes: string; titles: string[]; expires: number } | null> {
+    const result = await this.db.execute({ sql: 'SELECT * FROM pending_fixes WHERE number = ?', args: [number] });
+    const row = result.rows[0];
+    return row ? this.fixFromRow(row as Record<string, unknown>) : null;
+  }
+
   async takeFix(number: string, now = Date.now()): Promise<{ id: string; repo: string; path: string; content: string; summary: string; notes: string; titles: string[]; expires: number } | null> {
     const transaction = await this.db.transaction('write');
     try {
@@ -221,11 +235,7 @@ export class AccountStore {
       await transaction.execute({ sql: 'DELETE FROM pending_fixes WHERE number = ?', args: [number] });
       await transaction.commit();
       if (Number(row.expires) <= now) return null;
-      const titles = JSON.parse(String(row.titles));
-      return {
-        id: String(row.id), repo: String(row.repo), path: String(row.path), content: this.decrypt(String(row.content)),
-        summary: String(row.summary), notes: this.decrypt(String(row.notes)), titles: Array.isArray(titles) ? titles.map(String) : [], expires: Number(row.expires),
-      };
+      return this.fixFromRow(row as Record<string, unknown>);
     } catch (error) { await transaction.rollback(); throw error; }
   }
 

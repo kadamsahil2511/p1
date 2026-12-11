@@ -92,7 +92,7 @@ test('only yes, y, confirm, or the matching id runs the action', async () => {
     let runs = 0;
     const execute = async (action: StagedAction) => { runs += 1; return `ran ${action.kind}`; };
     await stageAction(number, { kind: 'pr_merge', summary, args: { repo: 'octo/demo', number: 3, method: 'squash' } }, session.store, now);
-    for (const text of ['yes please', 'yeah', '/yes', 'confirm it', '/cancel']) {
+    for (const text of ['yes please', 'yeah', '/yes', 'confirm it', '/cancel', '/apply ab12cd34']) {
       const ignored = await handleConfirmation(number, text, session.store, execute, now);
       assert.equal(ignored.handled, false);
     }

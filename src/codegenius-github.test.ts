@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  applyFix, githubTools, oneLineSummary, parseFixCommand, pendingSha, prepareFix, runApply, stageFixCommand, STALE_FIX, storePending,
+  applyFix, emptyFixReply, githubTools, oneLineSummary, parseFixCommand, pendingSha, prepareFix, runApply, stageFixCommand, STALE_FIX, storePending,
   type GitFile, type PendingFix,
 } from './codegenius-github.js';
 import { assessFixDiff, clipUserText, FIX_TOO_LARGE, parseReview, redactSecrets } from './logic.js';
@@ -188,6 +188,9 @@ test('fix staging uses only the parsed path and clips the instruction', async ()
   const linked = parseFixCommand('https://github.com/octo/demo/blob/dev/src/a.ts tighten the check');
   assert.deepEqual(linked, { repo: 'octo/demo', path: 'src/a.ts', ref: 'dev', instruction: 'tighten the check' });
   assert.equal(parseFixCommand('octo/demo'), null);
+  assert.match(emptyFixReply('') ?? '', /Example: \/fix octo\/demo src\/app.py/);
+  assert.match(emptyFixReply('   ') ?? '', /Or just ask:/);
+  assert.equal(emptyFixReply('octo/demo src/app.py'), null);
   const directory = await stageFixCommand(number, 'octo/demo src', 'token', keys, fixes, async () => ({ repo: 'octo/demo', path: 'src', type: 'dir', entries: [] }));
   assert.match(directory, /directory/);
 });

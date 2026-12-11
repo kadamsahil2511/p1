@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ActionStore } from './action-gate.js';
+import { githubInstructions } from './agent.js';
 import { confirmPending, githubChatPattern, githubDevTools, performStaged } from './github-dev-tools.js';
 import type { GitHubOps } from './github-ops.js';
 
@@ -19,7 +20,7 @@ function mockOps(overrides: Partial<GitHubOps> = {}) {
     prMerge: () => ({ merged: true, branch_deleted: true, sha: 'abc' }),
   };
   for (const method of [
-    'commitFiles', 'createBranch', 'deleteBranch', 'getDefaultBranch', 'listRepos', 'listCommits', 'compare', 'getTree', 'readFiles',
+    'commitFiles', 'createBranch', 'deleteBranch', 'getDefaultBranch', 'listRepos', 'listCommits', 'listPrs', 'compare', 'getTree', 'readFiles',
     'prOpen', 'prGet', 'prEdit', 'prReview', 'prReplyComment', 'prThreads', 'prResolveThread', 'prMerge', 'prClose', 'prReopen',
     'issueCreate', 'issueGet', 'issueComment', 'issueLabels', 'issueAssign', 'issueClose', 'issueReopen', 'checks', 'releasesList',
     'releaseCreate', 'releaseDelete', 'tagDelete',
@@ -51,10 +52,18 @@ async function call(tool: { execute?: (input: any, context: any) => Promise<unkn
 }
 
 test('plain-language GitHub requests match the chat gate', () => {
-  for (const text of ['merge PR 3', 'resolve all threads on PR 1', 'create an issue for the login bug', "what's CI status on my branch", 'make a release v1.0']) {
+  for (const text of ['merge PR 3', 'resolve all threads on PR 1', 'create an issue for the login bug', "what's CI status on my branch", 'make a release v1.0', 'see my GitHub and suggest optimisations']) {
     assert.equal(githubChatPattern.test(text), true, text);
   }
   assert.equal(githubChatPattern.test('what is the weather today'), false);
+  assert.match(githubInstructions, /github_list_repos/);
+  assert.match(githubInstructions, /github_get_tree/);
+  assert.match(githubInstructions, /github_read_files/);
+  assert.match(githubInstructions, /github_list_prs/);
+  assert.match(githubInstructions, /suggest optimisations/);
+  assert.match(githubInstructions, /ask which repository/);
+  assert.match(githubInstructions, /\/apply/);
+  assert.match(githubInstructions, /does not apply a pending code fix/);
 });
 
 test('dev tools cover every operation and hide the token from the schema and the result', async () => {
@@ -66,7 +75,7 @@ test('dev tools cover every operation and hide the token from the schema and the
     assert.deepEqual(names, [
       'github_checks', 'github_commit_files', 'github_compare', 'github_create_branch', 'github_delete_branch', 'github_get_default_branch',
       'github_get_tree', 'github_issue_assign', 'github_issue_close', 'github_issue_comment', 'github_issue_create', 'github_issue_get',
-      'github_issue_labels', 'github_issue_reopen', 'github_list_commits', 'github_list_repos', 'github_pr_close', 'github_pr_edit',
+      'github_issue_labels', 'github_issue_reopen', 'github_list_commits', 'github_list_prs', 'github_list_repos', 'github_pr_close', 'github_pr_edit',
       'github_pr_get', 'github_pr_merge', 'github_pr_open', 'github_pr_reopen', 'github_pr_reply_comment', 'github_pr_resolve_thread',
       'github_pr_review', 'github_pr_threads', 'github_read_files', 'github_release_create', 'github_release_delete', 'github_releases_list',
       'github_tag_delete',
@@ -94,6 +103,7 @@ test('ungated tools map arguments onto GitHubOps and do not send a token', async
     { tool: 'github_create_branch', input: { repo: 'octo/demo', name: 'feature', from_ref: 'main' }, method: 'createBranch', args: { repo: 'octo/demo', name: 'feature', from_ref: 'main' } },
     { tool: 'github_get_default_branch', input: { repo: 'octo/demo' }, method: 'getDefaultBranch', args: { repo: 'octo/demo' } },
     { tool: 'github_list_repos', input: {}, method: 'listRepos', args: undefined },
+    { tool: 'github_list_prs', input: { repo: 'octo/demo', state: 'open' }, method: 'listPrs', args: { repo: 'octo/demo', state: 'open' } },
     { tool: 'github_list_commits', input: { repo: 'octo/demo', limit: 5 }, method: 'listCommits', args: { repo: 'octo/demo', limit: 5 } },
     { tool: 'github_compare', input: { repo: 'octo/demo', base: 'main', head: 'feature' }, method: 'compare', args: { repo: 'octo/demo', base: 'main', head: 'feature' } },
     { tool: 'github_get_tree', input: { repo: 'octo/demo' }, method: 'getTree', args: { repo: 'octo/demo' } },

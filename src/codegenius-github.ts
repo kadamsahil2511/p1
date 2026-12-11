@@ -223,6 +223,11 @@ export async function prepareFix(number: string, file: GitFile, instruction: str
   return redactSecrets(`*CodeGenius fix · ${file.repo}/${file.path}*\n${summary}\n\n${notes}\n\n*Diff preview*\n${file.path} (+${diff.additions}/-${diff.deletions})\n\`\`\`\n${diff.text}\n\`\`\`\n\nGuidelines used: ${titles.join('; ') || 'none'}\n\nReply /apply ${fix.id} within 15 minutes to open a pull request on branch codegenius/fix-${fix.id}, or /cancel. Nothing is written until you reply.${replaced}`);
 }
 
+export function emptyFixReply(argument: string): string | null {
+  if (argument.trim()) return null;
+  return 'Use /fix owner/name path/to/file [instruction]. Example: /fix octo/demo src/app.py handle the empty list. Or just ask: "fix the empty-list bug in octo/demo src/app.py".';
+}
+
 export async function stageFixCommand(
   number: string,
   argument: string,
@@ -263,7 +268,7 @@ export function githubTools(number: string, token: string, keys: Keys, fixes: Fi
   void fixes;
   return {
     github_read_file: createTool({
-      id: 'github_read_file', description: 'Read a file or list a directory in a GitHub repository the user can access.',
+      id: 'github_read_file', description: 'Read a file or list a directory in a GitHub repository the user can access. Use this to inspect source before suggesting changes or optimisations.',
       inputSchema: z.object({ repo: z.string().describe('owner/name'), path: z.string().default(''), ref: z.string().default('') }),
       execute: async (input: { repo: string; path?: string; ref?: string }) => {
         const result = await readRepo(token, input.repo, input.path ?? '', input.ref ?? '');
@@ -271,7 +276,7 @@ export function githubTools(number: string, token: string, keys: Keys, fixes: Fi
       },
     }),
     github_review_pr: createTool({
-      id: 'github_review_pr', description: 'Fetch a pull request diff with CodeGenius guideline matches for review.',
+      id: 'github_review_pr', description: 'Fetch a pull request diff with CodeGenius guideline matches for review. Use this when the user wants a pull request reviewed. List open pull requests first with github_list_prs when they have not given a number.',
       inputSchema: z.object({ repo: z.string().describe('owner/name'), number: z.number().int() }),
       execute: async (input: { repo: string; number: number }) => {
         const pull = await newsTool<GitPull>('github_review_pr', { repo: input.repo, number: input.number, token });

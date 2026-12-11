@@ -5,6 +5,7 @@ export type CommitFilesArgs = { repo: string; branch: string; message: string; f
 export type CreateBranchArgs = { repo: string; name: string; from_ref?: string };
 export type DeleteBranchArgs = { repo: string; name: string };
 export type ListCommitsArgs = { repo: string; ref?: string; limit?: number };
+export type ListPrsArgs = { repo: string; state?: 'open' | 'closed' | 'all' };
 export type CompareArgs = { repo: string; base: string; head: string };
 export type GetTreeArgs = { repo: string; ref?: string };
 export type ReadFilesArgs = { repo: string; paths: string[]; ref?: string };
@@ -37,6 +38,7 @@ export type CommitFilesResult = { sha?: string; commit?: string; branch?: string
 export type BranchResult = { name: string; sha?: string };
 export type RepoListResult = { repos: { full_name: string; private?: boolean; default_branch?: string }[] };
 export type CommitListResult = { commits: { sha: string; message: string; author?: string }[] };
+export type PullListResult = { pulls: { number: number; title?: string; state?: string; url?: string; draft?: boolean; user?: string; head?: string; base?: string }[] };
 export type CompareResult = { ahead_by?: number; behind_by?: number; files?: { filename: string; status: string; additions?: number; deletions?: number }[]; commits?: { sha: string; message: string }[] };
 export type TreeResult = { tree?: { path: string; type: string; size?: number }[]; entries?: { path: string; type: string; size?: number }[] };
 export type ReadFilesResult = { files: { path: string; content: string | null }[] };
@@ -57,6 +59,7 @@ export interface GitHubOps {
   getDefaultBranch(args: { repo: string }): Promise<DefaultBranchResult>;
   listRepos(): Promise<RepoListResult>;
   listCommits(args: ListCommitsArgs): Promise<CommitListResult>;
+  listPrs(args: ListPrsArgs): Promise<PullListResult>;
   compare(args: CompareArgs): Promise<CompareResult>;
   getTree(args: GetTreeArgs): Promise<TreeResult>;
   readFiles(args: ReadFilesArgs): Promise<ReadFilesResult>;
@@ -138,6 +141,7 @@ export function createGitHubOps(token: string, call: OpsCaller = ghOps): GitHubO
     getDefaultBranch: args => run('get_default_branch', args),
     listRepos: () => run('list_repos'),
     listCommits: args => run('list_commits', args),
+    listPrs: args => run('list_prs', args),
     compare: args => run('compare', args),
     getTree: args => run('get_tree', args),
     readFiles: args => run('read_files', args),

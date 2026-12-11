@@ -30,6 +30,7 @@ from github_ops import (
     issue_labels,
     issue_reopen,
     list_commits,
+    list_prs,
     list_repos,
     pr_close,
     pr_edit,
@@ -532,6 +533,8 @@ def _fake(method, url, **kwargs):
         return reply(body={"id": 4, "tag_name": "v1.0.0", "html_url": "u"})
     if path.endswith("/releases"):
         return reply(body=[])
+    if path.endswith("/pulls") and method == "GET":
+        return reply(body=[{"number": 7, "title": "Speed up startup", "state": "open", "html_url": "https://github.com/octo/demo/pull/7", "draft": False, "user": {"login": "octo"}, "head": {"ref": "feature"}, "base": {"ref": "main"}}])
     if "/pulls/" in path and method == "GET":
         return reply(body={"number": 1, "title": "T", "body": "B", "state": "open", "mergeable": False, "html_url": "u", "head": {"ref": "feature", "sha": HEAD}, "base": {"ref": "main", "sha": SHA}})
     if path.endswith("/pulls") and method == "POST":
@@ -547,6 +550,22 @@ def _fake(method, url, **kwargs):
     raise AssertionError(f"unhandled {method} {path}")
 
 
+def test_list_prs_requests_state_and_rejects_unknown_state():
+    body = [{"number": 7, "title": f"Ship {GHP}", "state": "open", "html_url": "https://github.com/octo/demo/pull/7", "draft": False, "user": {"login": "octo"}, "head": {"ref": "feature"}, "base": {"ref": "main"}}]
+    with patch("github_ops.requests.request", return_value=reply(body=body)) as send:
+        listed = list_prs(TOKEN, "octo/demo", "open")
+    assert listed["pulls"] == [{"number": 7, "title": "Ship [REDACTED]", "state": "open", "url": "https://github.com/octo/demo/pull/7", "draft": False, "user": "octo", "head": "feature", "base": "main"}]
+    assert GHP not in listed["pulls"][0]["title"]
+    assert sent(send) == [("GET", "/repos/octo/demo/pulls", None, {"state": "open", "per_page": 30})]
+    with patch("github_ops.requests.request", return_value=reply(body=body)) as send:
+        assert list_prs(TOKEN, "Octo/Demo")["pulls"][0]["number"] == 7
+    assert sent(send)[0][3]["state"] == "open"
+    with patch("github_ops.requests.request") as send:
+        with pytest.raises(GitHubError, match="state"):
+            list_prs(TOKEN, "octo/demo", "merged")
+    assert send.call_count == 0
+
+
 def test_routes_require_bearer_and_hide_github_errors(tmp_path):
     client = _client(tmp_path)
     bodies = {
@@ -556,6 +575,7 @@ def test_routes_require_bearer_and_hide_github_errors(tmp_path):
         "get_default_branch": {"repo": "octo/demo"},
         "list_repos": {},
         "list_commits": {"repo": "octo/demo", "ref": "main", "limit": 2},
+        "list_prs": {"repo": "octo/demo", "state": "open"},
         "compare": {"repo": "octo/demo", "base": "main", "head": "feature"},
         "get_tree": {"repo": "octo/demo", "ref": "main"},
         "read_files": {"repo": "octo/demo", "paths": ["a.py"], "ref": "main"},

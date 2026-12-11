@@ -7,7 +7,7 @@ import {
 } from './github-ops.js';
 import { redactSecrets } from './logic.js';
 
-export const githubChatPattern = /github|repo|pull request|\bprs?\b|watch|\bissues?\b|\breleases?\b|\bbranch|\bci\b|\bchecks?\b|\bcommits?\b|\bmerge|\btags?\b|\bthreads?\b|\bapprove/i;
+export const githubChatPattern = /github|repo|pull request|\bprs?\b|watch|\bissues?\b|\breleases?\b|\bbranch|\bci\b|\bchecks?\b|\bcommits?\b|\bmerge|\btags?\b|\bthreads?\b|\bapprove|\boptimis|\boptimiz/i;
 
 const repo = z.string().describe('owner/name');
 
@@ -152,9 +152,15 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_list_repos: createTool({
       id: 'github_list_repos',
-      description: 'List repositories the linked GitHub account can access.',
+      description: 'List repositories the linked GitHub account can access. Call this first when the user says "see my GitHub", asks which repositories they have, or wants optimisations without naming a repository.',
       inputSchema: z.object({}),
       execute: () => guard(() => ops.listRepos()),
+    }),
+    github_list_prs: createTool({
+      id: 'github_list_prs',
+      description: 'List pull requests in a repository. state is open, closed, or all, and defaults to open. Use this when the user asks to see pull requests or what is open. You can list pull requests; do not claim this tool is missing.',
+      inputSchema: z.object({ repo, state: z.enum(['open', 'closed', 'all']).optional().describe('open, closed, or all') }),
+      execute: (input: { repo: string; state?: 'open' | 'closed' | 'all' }) => guard(() => ops.listPrs(defined(input))),
     }),
     github_list_commits: createTool({
       id: 'github_list_commits',
@@ -170,13 +176,13 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_get_tree: createTool({
       id: 'github_get_tree',
-      description: 'List the files and directories in a repository at a branch, tag, or commit.',
+      description: 'Browse the files and directories in a repository at a branch, tag, or commit. Use this after choosing a repository so you can pick the key files to read.',
       inputSchema: z.object({ repo, ref: z.string().optional() }),
       execute: (input: { repo: string; ref?: string }) => guard(() => ops.getTree(defined(input))),
     }),
     github_read_files: createTool({
       id: 'github_read_files',
-      description: 'Read the text of one or more files at a branch, tag, or commit. Use this to inspect code before changing it.',
+      description: 'Read the text of one or more files at a branch, tag, or commit. Use this to inspect code and suggest optimisations. You can read files; do not claim this tool is missing.',
       inputSchema: z.object({ repo, paths: z.array(z.string()).min(1), ref: z.string().optional() }),
       execute: (input: { repo: string; paths: string[]; ref?: string }) => guard(() => ops.readFiles(defined(input))),
     }),
@@ -188,7 +194,7 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_pr_get: createTool({
       id: 'github_pr_get',
-      description: 'Get one pull request by its number, including title, state, and URL.',
+      description: 'Get one pull request by its number, including title, state, and URL. To see which pull requests exist, use github_list_prs first.',
       inputSchema: z.object({ repo, number: z.number().int() }),
       execute: (input: { repo: string; number: number }) => guard(() => ops.prGet(input)),
     }),

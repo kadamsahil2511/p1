@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient } from '@libsql/client';
 import { AccountStore } from './accounts.js';
+import { runApply } from './codegenius-github.js';
 
 test('registration requires WhatsApp confirmation and stores separate encrypted keys', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'p1-accounts-'));
@@ -135,6 +136,24 @@ test('pending fixes survive a restart until they expire and stay encrypted', asy
     assert.equal(await revived.cancelFix('919876543210'), true);
     assert.equal(await revived.cancelFix('919876543210'), false);
     await revived.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('peekFix reads a pending fix without deleting it when the apply id is wrong', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'p1-peek-'));
+  try {
+    const store = new AccountStore(join(dir, 'accounts.db'), randomBytes(32).toString('base64'));
+    await store.init();
+    const fix = { id: 'ab12cd34', repo: 'octo/demo', path: 'app.py', content: 'print(1)\n', summary: 'fix query', notes: 'note', titles: ['SQL'], expires: Date.now() + 60_000 };
+    await store.saveFix('919876543210', fix);
+    assert.deepEqual(await store.peekFix('919876543210'), fix);
+    const wrong = await runApply('919876543210', 'token', store, async () => ({ url: 'https://github.com/octo/demo/pull/1', branch: 'codegenius/fix-ab12cd34' }), 'ffffffff');
+    assert.equal(wrong.opened, false);
+    assert.match(wrong.text, /kept/);
+    assert.deepEqual(await store.peekFix('919876543210'), fix);
+    assert.deepEqual(await store.takeFix('919876543210'), fix);
+    assert.equal(await store.peekFix('919876543210'), null);
+    await store.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

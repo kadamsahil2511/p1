@@ -8,7 +8,7 @@ import { AccountStore } from './accounts.js';
 import { listWatched, prReviewTools, runPrReview, unwatchRepo, watchRepo } from './pr-review.js';
 import { parsePrLink, ReviewQueue, verifySignature } from './pr-review-core.js';
 import { handleGithubSetup, handleSetup } from './setup-web.js';
-import { applyFix, formatDir, githubTools, prepareFix, readRepo, reviewFile, reviewPull, runApply, type GitPull } from './codegenius-github.js';
+import { applyFix, emptyFixReply, formatDir, githubTools, readRepo, reviewFile, reviewPull, runApply, stageFixCommand, type GitPull } from './codegenius-github.js';
 import { handleGuest } from './guest.js';
 import { ActionStore, parseConfirmation } from './action-gate.js';
 import { confirmPending, githubChatPattern } from './github-dev-tools.js';
@@ -39,7 +39,7 @@ async function save(): Promise<void> {
   await writeFile(temp, JSON.stringify(state));
   await rename(temp, statePath);
 }
-const help = `*P1 Assistant*\nSend any message to chat, or send a public HTTPS link to read and discuss that page. Chats reset after one idle hour.\n\n/register — set or replace your Groq keys in a private page\n/account — see whether your primary and backup keys are set\n/deleteaccount — remove your account and current chat\n/newchat — start a fresh chat\n/latest — recent tech news\n/ask <question> — ask about indexed news or a link\n/review <code> — CodeGenius code review (or just paste a \`\`\` code block)\n/github — link GitHub privately (/github status, /github remove)\n/repo owner/name [path] [ref] — review a file, list a folder, or review a PR (owner/name#12 or PR link)\n/fix owner/name path [instruction] — prepare a fix, then /apply to open a PR or /cancel\n/watch owner/repo — auto-review new and updated PRs (/unwatch owner/repo, /watching)\n/prreview <PR link> — post a full review on a PR now\nYou can also just ask, e.g. "review this PR <link>" or "watch my repo owner/repo".\nAsk in chat to merge a PR, open an issue, check CI, manage branches, or make a release. Merge, close, delete, approve, release, and commits to the default branch wait until you reply yes or no.\n/confirm-action <id> — confirm one staged GitHub action\n/sources — approved websites\n/help — show this guide\n\nThe owner can also use /addsource, /removesource and /refresh. Owner digest: 07:00 IST.`;
+const help = `*P1 Assistant*\nSend any message to chat, or send a public HTTPS link to read and discuss that page. Chats reset after one idle hour.\n\n/register — set or replace your Groq keys in a private page\n/account — see whether your primary and backup keys are set\n/deleteaccount — remove your account and current chat\n/newchat — start a fresh chat\n/latest — recent tech news\n/ask <question> — ask about indexed news or a link\n/review <code> — CodeGenius code review (or just paste a \`\`\` code block)\n/github — link GitHub privately (/github status, /github remove)\n/repo owner/name [path] [ref] — review a file, list a folder, or review a PR (owner/name#12 or PR link)\n/fix owner/name path [instruction] — prepare a fix, then /apply <id> to open a PR or /cancel\n/watch owner/repo — auto-review new and updated PRs (/unwatch owner/repo, /watching)\n/prreview <PR link> — post a full review on a PR now\nYou can also just ask, e.g. "review this PR <link>" or "watch my repo owner/repo".\nAsk in chat to merge a PR, open an issue, check CI, manage branches, or make a release. Merge, close, delete, approve, release, and commits to the default branch wait until you reply yes or no.\n/confirm-action <id> — confirm one staged GitHub action\n/sources — approved websites\n/help — show this guide\n\nThe owner can also use /addsource, /removesource and /refresh. Owner digest: 07:00 IST.`;
 const evolution = process.env.EVOLUTION_API_URL ?? 'http://127.0.0.1:8080';
 async function evolutionReady(): Promise<boolean> {
   try {
@@ -187,20 +187,17 @@ async function handle(number: string, text: string): Promise<void> {
     } catch (error) { return send(number, `GitHub: ${redactSecrets(error instanceof Error ? error.message : 'request failed').slice(0, 300)}`); }
   }
   if (command === '/fix') {
-    const [repo = '', path = '', ...words] = argument.split(/\s+/);
-    const target = parseRepoTarget(`${repo} ${path}`);
-    if (!target?.path) return send(number, 'Use /fix owner/name path/to/file [instruction].');
+    const usage = emptyFixReply(argument);
+    if (usage) return send(number, usage);
     const linked = await accounts.getGithub(number);
     if (!linked) return send(number, 'Link GitHub first with /github so the fix can become a pull request.');
     try {
-      const file = await readRepo(linked.token, target.repo, target.path, target.ref);
-      if (file.type !== 'file') return send(number, 'That path is a directory. Send a file path.');
-      return send(number, await prepareFix(number, file, words.join(' '), account, accounts));
+      return send(number, await stageFixCommand(number, argument, linked.token, account, accounts));
     } catch (error) { return send(number, `GitHub: ${redactSecrets(error instanceof Error ? error.message : 'request failed').slice(0, 300)}`); }
   }
   if (command === '/apply') {
     const linked = await accounts.getGithub(number);
-    const result = await runApply(number, linked?.token ?? null, accounts, (fix, token) => applyFix(fix, token));
+    const result = await runApply(number, linked?.token ?? null, accounts, (fix, token) => applyFix(fix, token), argument);
     if (result.opened) console.log(JSON.stringify({ stage: 'github.pr_opened' }));
     return send(number, result.text);
   }
@@ -217,7 +214,7 @@ async function handle(number: string, text: string): Promise<void> {
     const linked = command === 'chat' && githubChatPattern.test(question) ? await accounts.getGithub(number) : null;
     if (linked) {
       const tools = attachGithubDevTools(number, createGitHubOps(linked.token), actions, { ...githubTools(number, linked.token, account, accounts), ...prReviewTools(number, linked.token, account, accounts, (repo, pr) => queuePrReview(number, repo, pr, false)) });
-      return send(number, await answer(`${question}\n\n(GitHub is linked as ${linked.login}. Use the GitHub tools when the user asks about a repository, pull request, issue, branch, commit, checks, release, or review thread. Opening a fix pull request needs /fix and /apply. Merging, closing, deleting, approving, releasing, and committing to the default branch only stage a confirmation. Do not claim those are done.)`, number, account.thread, account.primaryKey, account.backupKey, [], 1200, tools));
+      return send(number, await answer(`${question}\n\n(GitHub is linked as ${linked.login}. You can list their repositories, browse trees, read files, list pull requests, and review them. If they ask to see their GitHub and suggest optimisations, list their repos, pick one or ask which, then read the key files and suggest optimisations. Opening a fix pull request needs /fix and then /apply <id>. A reply of yes only confirms a staged action such as merge, close, delete, approve, release, or a commit on the default branch. It does not apply a pending fix. Merging, closing, deleting, approving, releasing, and committing to the default branch only stage a confirmation. Do not claim those are done.)`, number, account.thread, account.primaryKey, account.backupKey, [], 1200, tools));
     }
     const link = firstLink(question);
     if (link) {
