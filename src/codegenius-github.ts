@@ -3,6 +3,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { generateOnce, newsTool } from './agent.js';
 import { assessFixDiff, clipUserText, FIX_TOO_LARGE, guessLanguage, parseFixReply, parseRepoTarget, redactSecrets } from './logic.js';
+import { repoName } from './github-fields.js';
 import { reviewPrompt } from './workflow.js';
 
 type Keys = { primaryKey: string; backupKey: string };
@@ -267,17 +268,22 @@ export function githubTools(number: string, token: string, keys: Keys, fixes: Fi
   void keys;
   void fixes;
   return {
+    review_code: createTool({
+      id: 'review_code', description: 'Find guidelines and past bug reports for a code snippet.',
+      inputSchema: z.object({ code: z.string(), language: z.string().optional(), question: z.string().optional() }),
+      execute: async (input: { code: string; language?: string; question?: string }) => newsTool('review_code', { code: input.code.slice(0, 6000), language: input.language ?? '', question: clipUserText(input.question ?? '') }),
+    }),
     github_read_file: createTool({
-      id: 'github_read_file', description: 'Read a file or list a directory in a GitHub repository the user can access. Use this to inspect source before suggesting changes or optimisations.',
-      inputSchema: z.object({ repo: z.string().describe('owner/name'), path: z.string().default(''), ref: z.string().default('') }),
+      id: 'github_read_file', description: 'Read a file or list a directory. An empty path lists the repository root.',
+      inputSchema: z.object({ repo: repoName, path: z.string().default(''), ref: z.string().default('') }),
       execute: async (input: { repo: string; path?: string; ref?: string }) => {
         const result = await readRepo(token, input.repo, input.path ?? '', input.ref ?? '');
         return result.type === 'file' ? { ...result, content: result.content.slice(0, 8000) } : result;
       },
     }),
     github_review_pr: createTool({
-      id: 'github_review_pr', description: 'Fetch a pull request diff with CodeGenius guideline matches for review. Use this when the user wants a pull request reviewed. List open pull requests first with github_list_prs when they have not given a number.',
-      inputSchema: z.object({ repo: z.string().describe('owner/name'), number: z.number().int() }),
+      id: 'github_review_pr', description: 'Fetch a pull request diff and the guidelines that match it.',
+      inputSchema: z.object({ repo: repoName, number: z.number().int() }),
       execute: async (input: { repo: string; number: number }) => {
         const pull = await newsTool<GitPull>('github_review_pr', { repo: input.repo, number: input.number, token });
         const diff = pullDiff(pull).slice(0, 8000);

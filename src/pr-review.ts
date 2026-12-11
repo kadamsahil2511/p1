@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { generateOnce, newsTool } from './agent.js';
+import { repoName } from './github-fields.js';
 import { guessLanguage, redactSecrets } from './logic.js';
 import type { GitPull } from './codegenius-github.js';
 import {
@@ -130,23 +131,23 @@ export async function listWatched(number: string, store: WatchStore): Promise<st
 export function prReviewTools(number: string, token: string, keys: Keys, store: WatchStore, queueReview: (repo: string, pr: number) => Promise<string>) {
   return {
     github_watch_repo: createTool({
-      id: 'github_watch_repo', description: 'Start automatic CodeGenius reviews for new and updated pull requests in a repository (owner/repo).',
-      inputSchema: z.object({ repo: z.string().describe('owner/repo') }),
+      id: 'github_watch_repo', description: 'Watch a repository so new and updated pull requests are reviewed.',
+      inputSchema: z.object({ repo: repoName }),
       execute: async (input: { repo: string }) => ({ message: await watchRepo(number, input.repo, token, store) }),
     }),
     github_unwatch_repo: createTool({
-      id: 'github_unwatch_repo', description: 'Stop automatic reviews for a watched repository. If the user says "it", use the repo from the conversation or the only watched repo.',
-      inputSchema: z.object({ repo: z.string().describe('owner/repo') }),
+      id: 'github_unwatch_repo', description: 'Stop automatic reviews for a watched repository.',
+      inputSchema: z.object({ repo: repoName }),
       execute: async (input: { repo: string }) => ({ message: await unwatchRepo(number, input.repo, token, store) }),
     }),
     github_list_watches: createTool({
-      id: 'github_list_watches', description: 'List the repositories this user is watching for automatic pull request reviews.',
+      id: 'github_list_watches', description: 'List repositories this user is watching.',
       inputSchema: z.object({}),
       execute: async () => ({ message: await listWatched(number, store) }),
     }),
     github_post_pr_review: createTool({
-      id: 'github_post_pr_review', description: 'Run the full CodeGenius review on a pull request and post inline comments plus a summary on GitHub. The result is also sent to the user.',
-      inputSchema: z.object({ repo: z.string().describe('owner/repo'), number: z.number().int() }),
+      id: 'github_post_pr_review', description: 'Post a review with inline comments on a pull request.',
+      inputSchema: z.object({ repo: repoName, number: z.number().int() }),
       execute: async (input: { repo: string; number: number }) => ({ message: await queueReview(input.repo, input.number) }),
     }),
   };

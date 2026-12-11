@@ -5,11 +5,61 @@ import {
   defaultBranchOf, type CommitFilesArgs, type FileChange, type GitHubOps, type IssueCloseArgs, type PrCloseArgs,
   type PrMergeArgs, type PrReviewArgs, type ReleaseCreateArgs, type ReleaseDeleteArgs, type TagDeleteArgs,
 } from './github-ops.js';
+import { repoName as repo } from './github-fields.js';
 import { redactSecrets } from './logic.js';
 
 export const githubChatPattern = /github|repo|pull request|\bprs?\b|watch|\bissues?\b|\breleases?\b|\bbranch|\bci\b|\bchecks?\b|\bcommits?\b|\bmerge|\btags?\b|\bthreads?\b|\bapprove|\boptimis|\boptimiz/i;
 
-const repo = z.string().describe('owner/name');
+export const READ_TOOLS = [
+  'github_list_repos', 'github_get_default_branch', 'github_get_tree', 'github_read_file', 'github_read_files',
+  'github_list_prs', 'github_pr_get', 'github_review_pr', 'github_post_pr_review', 'github_list_commits',
+  'github_compare', 'github_checks', 'github_watch_repo', 'github_unwatch_repo', 'github_list_watches', 'review_code',
+] as const;
+
+export const WRITE_TOOLS = [
+  'github_commit_files', 'github_create_branch', 'github_delete_branch', 'github_pr_open', 'github_pr_edit',
+  'github_pr_review', 'github_pr_reply_comment', 'github_pr_threads', 'github_pr_resolve_thread', 'github_pr_merge',
+  'github_pr_close', 'github_pr_reopen',
+] as const;
+
+export const ISSUE_TOOLS = [
+  'github_issue_create', 'github_issue_get', 'github_issue_comment', 'github_issue_labels', 'github_issue_assign',
+  'github_issue_close', 'github_issue_reopen',
+] as const;
+
+export const RELEASE_TOOLS = [
+  'github_releases_list', 'github_release_create', 'github_release_delete', 'github_tag_delete',
+] as const;
+
+const WRITE_INTENT = /\b(?:merges?|merging|clos(?:e|es|ed|ing)|branch(?:es)?|commits?|committing|approv(?:e|es|al|ing)|comments?|commenting|delet(?:e|es|ed|ing)|resolv(?:e|es|ed|ing)|threads?|rebase|squash|reopens?|reopening)\b|\b(?:open|create|start)\b[^.]{0,40}\b(?:pull request|pr|branch)\b/i;
+const ISSUE_INTENT = /\bissues?\b/i;
+const RELEASE_INTENT = /\b(?:releases?|tags?)\b/i;
+
+export type GithubBundle = 'read' | 'write' | 'issues' | 'releases';
+
+export function bundlesFor(text: string): GithubBundle[] {
+  const bundles: GithubBundle[] = ['read'];
+  if (WRITE_INTENT.test(text)) bundles.push('write');
+  if (ISSUE_INTENT.test(text)) bundles.push('issues');
+  if (RELEASE_INTENT.test(text)) bundles.push('releases');
+  return bundles;
+}
+
+const BUNDLE_TOOLS: Record<GithubBundle, readonly string[]> = {
+  read: READ_TOOLS,
+  write: WRITE_TOOLS,
+  issues: ISSUE_TOOLS,
+  releases: RELEASE_TOOLS,
+};
+
+export function toolsForBundles<T extends Record<string, unknown>>(bundles: readonly GithubBundle[], tools: T): Partial<T> {
+  const wanted = new Set(bundles.flatMap(bundle => BUNDLE_TOOLS[bundle]));
+  const picked: Partial<T> = {};
+  for (const [name, tool] of Object.entries(tools)) {
+    if (wanted.has(name)) picked[name as keyof T] = tool as T[keyof T];
+  }
+  return picked;
+}
 
 function defined<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
@@ -116,7 +166,7 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
   return {
     github_commit_files: createTool({
       id: 'github_commit_files',
-      description: 'Commit file changes on a branch. Each file needs its path and the full new content, or null to delete that file. Use when the user asks to change, add, or delete files. A commit on the default branch is held until the user replies yes.',
+      description: 'Commit files on a branch. content is the full new text, or null to delete. A default-branch commit waits for yes.',
       inputSchema: z.object({
         repo, branch: z.string().describe('branch that receives the commit'), message: z.string(),
         files: z.array(z.object({ path: z.string(), content: z.string().nullable().describe('full new text, or null to delete the file') })).min(1),
@@ -134,67 +184,67 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_create_branch: createTool({
       id: 'github_create_branch',
-      description: 'Create a branch. from_ref is the starting commit or branch; omit it to start from the default branch. Use when the user asks to create or start a branch.',
+      description: 'Create a branch. from_ref is the start; omit it to use the default branch.',
       inputSchema: z.object({ repo, name: z.string(), from_ref: z.string().optional() }),
       execute: (input: { repo: string; name: string; from_ref?: string }) => guard(() => ops.createBranch(defined(input))),
     }),
     github_delete_branch: createTool({
       id: 'github_delete_branch',
-      description: 'Delete a branch. Nothing is deleted until the user replies yes. Use when the user asks to delete a branch.',
+      description: 'Delete a branch. Nothing is deleted until the user replies yes.',
       inputSchema: z.object({ repo, name: z.string().describe('branch name to delete') }),
       execute: (input: { repo: string; name: string }) => guard(() => stage('delete_branch', input)),
     }),
     github_get_default_branch: createTool({
       id: 'github_get_default_branch',
-      description: 'Return the default branch of a repository, usually main or master.',
+      description: 'Return the default branch, usually main or master.',
       inputSchema: z.object({ repo }),
       execute: (input: { repo: string }) => guard(() => ops.getDefaultBranch(input)),
     }),
     github_list_repos: createTool({
       id: 'github_list_repos',
-      description: 'List repositories the linked GitHub account can access. Call this first when the user says "see my GitHub", asks which repositories they have, or wants optimisations without naming a repository.',
+      description: 'List repositories this account can access. Use this first when no repository was named.',
       inputSchema: z.object({}),
       execute: () => guard(() => ops.listRepos()),
     }),
     github_list_prs: createTool({
       id: 'github_list_prs',
-      description: 'List pull requests in a repository. state is open, closed, or all, and defaults to open. Use this when the user asks to see pull requests or what is open. You can list pull requests; do not claim this tool is missing.',
+      description: 'List pull requests. state is open, closed, or all. Defaults to open.',
       inputSchema: z.object({ repo, state: z.enum(['open', 'closed', 'all']).optional().describe('open, closed, or all') }),
       execute: (input: { repo: string; state?: 'open' | 'closed' | 'all' }) => guard(() => ops.listPrs(defined(input))),
     }),
     github_list_commits: createTool({
       id: 'github_list_commits',
-      description: 'List recent commits on a branch, tag, or commit. Use when the user asks what changed lately or wants the latest commits.',
+      description: 'List recent commits on a branch, tag, or commit.',
       inputSchema: z.object({ repo, ref: z.string().optional(), limit: z.number().int().optional() }),
       execute: (input: { repo: string; ref?: string; limit?: number }) => guard(() => ops.listCommits(defined(input))),
     }),
     github_compare: createTool({
       id: 'github_compare',
-      description: 'Compare two branches, tags, or commits and return the commits and files between base and head.',
+      description: 'Compare base and head. Returns the commits and files between them.',
       inputSchema: z.object({ repo, base: z.string(), head: z.string() }),
       execute: (input: { repo: string; base: string; head: string }) => guard(() => ops.compare(input)),
     }),
     github_get_tree: createTool({
       id: 'github_get_tree',
-      description: 'Browse the files and directories in a repository at a branch, tag, or commit. Use this after choosing a repository so you can pick the key files to read.',
+      description: 'List files and directories at a branch, tag, or commit.',
       inputSchema: z.object({ repo, ref: z.string().optional() }),
       execute: (input: { repo: string; ref?: string }) => guard(() => ops.getTree(defined(input))),
     }),
     github_read_files: createTool({
       id: 'github_read_files',
-      description: 'Read the text of one or more files at a branch, tag, or commit. Use this to inspect code and suggest optimisations. You can read files; do not claim this tool is missing.',
+      description: 'Read one or more files at a branch, tag, or commit.',
       inputSchema: z.object({ repo, paths: z.array(z.string()).min(1), ref: z.string().optional() }),
       execute: (input: { repo: string; paths: string[]; ref?: string }) => guard(() => ops.readFiles(defined(input))),
     }),
     github_pr_open: createTool({
       id: 'github_pr_open',
-      description: 'Open a pull request from head into base with a title and body.',
+      description: 'Open a pull request from head into base.',
       inputSchema: z.object({ repo, head: z.string(), base: z.string(), title: z.string(), body: z.string() }),
       execute: (input: { repo: string; head: string; base: string; title: string; body: string }) => guard(() => ops.prOpen(input)),
     }),
     github_pr_get: createTool({
       id: 'github_pr_get',
-      description: 'Get one pull request by its number, including title, state, and URL. To see which pull requests exist, use github_list_prs first.',
+      description: 'Get one pull request by number: title, state, and URL.',
       inputSchema: z.object({ repo, number: z.number().int() }),
       execute: (input: { repo: string; number: number }) => guard(() => ops.prGet(input)),
     }),
@@ -206,7 +256,7 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_pr_review: createTool({
       id: 'github_pr_review',
-      description: 'Submit a pull request review. event is APPROVE, REQUEST_CHANGES, or COMMENT. APPROVE is held until the user replies yes. REQUEST_CHANGES and COMMENT are posted immediately.',
+      description: 'Submit a review. event is APPROVE, REQUEST_CHANGES, or COMMENT. APPROVE waits for yes.',
       inputSchema: z.object({
         repo, number: z.number().int(), event: z.enum(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']), body: z.string(),
         comments: z.array(z.object({ path: z.string(), body: z.string(), line: z.number().int().optional(), side: z.string().optional() })).optional(),
@@ -219,31 +269,31 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_pr_reply_comment: createTool({
       id: 'github_pr_reply_comment',
-      description: 'Reply to an existing review comment on a pull request.',
+      description: 'Reply to one review comment on a pull request.',
       inputSchema: z.object({ repo, number: z.number().int(), comment_id: z.number().int(), body: z.string() }),
       execute: (input: { repo: string; number: number; comment_id: number; body: string }) => guard(() => ops.prReplyComment(input)),
     }),
     github_pr_threads: createTool({
       id: 'github_pr_threads',
-      description: 'List review threads on a pull request and whether each one is resolved. Call this first when the user asks to resolve all threads on a PR.',
+      description: 'List review threads on a pull request and whether each is resolved.',
       inputSchema: z.object({ repo, number: z.number().int() }),
       execute: (input: { repo: string; number: number }) => guard(() => ops.prThreads(input)),
     }),
     github_pr_resolve_thread: createTool({
       id: 'github_pr_resolve_thread',
-      description: 'Resolve or unresolve one review thread. To resolve all threads on a pull request, list the threads and call this for each unresolved thread.',
+      description: 'Resolve or unresolve one review thread. List threads first to resolve all threads.',
       inputSchema: z.object({ thread_id: z.string(), resolve: z.boolean().describe('true resolves the thread, false reopens it') }),
       execute: (input: { thread_id: string; resolve: boolean }) => guard(() => ops.prResolveThread(input)),
     }),
     github_pr_merge: createTool({
       id: 'github_pr_merge',
-      description: 'Merge a pull request. method is merge, squash, or rebase. Use this when the user says "merge PR 3" or asks to squash-merge. The merge waits until the user replies yes.',
+      description: 'Merge a pull request. method is merge, squash, or rebase, as in merge PR 3. Waits for yes.',
       inputSchema: z.object({ repo, number: z.number().int(), method: z.enum(['merge', 'squash', 'rebase']), sha: z.string().optional() }),
       execute: (input: { repo: string; number: number; method: 'merge' | 'squash' | 'rebase'; sha?: string }) => guard(() => stage('pr_merge', defined(input))),
     }),
     github_pr_close: createTool({
       id: 'github_pr_close',
-      description: 'Close a pull request without merging it. Nothing is closed until the user replies yes.',
+      description: 'Close a pull request without merging. Waits for yes.',
       inputSchema: z.object({ repo, number: z.number().int() }),
       execute: (input: { repo: string; number: number }) => guard(() => stage('pr_close', input)),
     }),
@@ -255,7 +305,7 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_issue_create: createTool({
       id: 'github_issue_create',
-      description: 'Create a GitHub issue. Use when the user says "create an issue" and include the repository, title, and body. Labels and assignees are optional.',
+      description: 'Create an issue with a title and body. Labels and assignees are optional.',
       inputSchema: z.object({
         repo, title: z.string(), body: z.string(),
         labels: z.array(z.string()).optional(), assignees: z.array(z.string()).optional(),
@@ -288,7 +338,7 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_issue_close: createTool({
       id: 'github_issue_close',
-      description: 'Close an issue. The issue stays open until the user replies yes.',
+      description: 'Close an issue. It stays open until the user replies yes.',
       inputSchema: z.object({ repo, number: z.number().int() }),
       execute: (input: { repo: string; number: number }) => guard(() => stage('issue_close', input)),
     }),
@@ -300,7 +350,7 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_checks: createTool({
       id: 'github_checks',
-      description: 'Show CI and check status for a branch, tag, or commit. Use when the user asks "what is the CI status on my branch".',
+      description: 'Show CI status for a branch, tag, or commit.',
       inputSchema: z.object({ repo, ref: z.string().describe('branch, tag, or commit') }),
       execute: (input: { repo: string; ref: string }) => guard(() => ops.checks(input)),
     }),
@@ -312,7 +362,7 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_release_create: createTool({
       id: 'github_release_create',
-      description: 'Create a release for a tag such as v1.0, with a name and notes. Use when the user asks to make a release. The release is not published until the user replies yes.',
+      description: 'Create a release for a tag, with a name and notes. Waits for yes.',
       inputSchema: z.object({
         repo, tag: z.string(), name: z.string(), body: z.string(),
         target: z.string().optional(), draft: z.boolean().optional(), prerelease: z.boolean().optional(),
@@ -321,13 +371,13 @@ export function githubDevTools(number: string, ops: GitHubOps, store: ActionStor
     }),
     github_release_delete: createTool({
       id: 'github_release_delete',
-      description: 'Delete a release by its id. Nothing is deleted until the user replies yes.',
+      description: 'Delete a release by id. Waits for yes.',
       inputSchema: z.object({ repo, id: z.number().int() }),
       execute: (input: { repo: string; id: number }) => guard(() => stage('release_delete', input)),
     }),
     github_tag_delete: createTool({
       id: 'github_tag_delete',
-      description: 'Delete a git tag. Nothing is deleted until the user replies yes.',
+      description: 'Delete a git tag. Waits for yes.',
       inputSchema: z.object({ repo, tag: z.string() }),
       execute: (input: { repo: string; tag: string }) => guard(() => stage('tag_delete', input)),
     }),

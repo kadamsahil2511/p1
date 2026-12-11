@@ -5,9 +5,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ActionStore } from './action-gate.js';
-import { githubInstructions } from './agent.js';
-import { confirmPending, githubChatPattern, githubDevTools, performStaged } from './github-dev-tools.js';
+import { githubInstructions, systemPrompt } from './agent.js';
+import { estimateTokens, GITHUB_HISTORY_LIMIT, promptTokens } from './chat-budget.js';
+import { githubTools } from './codegenius-github.js';
+import { bundlesFor, confirmPending, githubChatPattern, githubDevTools, performStaged, READ_TOOLS, toolsForBundles } from './github-dev-tools.js';
 import type { GitHubOps } from './github-ops.js';
+import { prReviewTools, type WatchStore } from './pr-review.js';
 
 const number = '919876543210';
 
@@ -66,6 +69,67 @@ test('plain-language GitHub requests match the chat gate', () => {
   assert.match(githubInstructions, /does not apply a pending code fix/);
 });
 
+function everyTool(devTools: ReturnType<typeof githubDevTools>) {
+  const watches: WatchStore = {
+    addWatch: async () => {},
+    getWatch: async () => null,
+    listWatches: async () => [],
+    removeWatch: async () => false,
+  };
+  const fixes = { saveFix: async () => {}, takeFix: async () => null, cancelFix: async () => false };
+  const keys = { primaryKey: 'primary', backupKey: '' };
+  return {
+    ...githubTools(number, 'token', keys, fixes),
+    ...prReviewTools(number, 'token', keys, watches, async () => 'queued'),
+    ...devTools,
+  };
+}
+
+test('GitHub tools load by intent and the worst case stays under 6000 tokens', async () => {
+  const session = await openTools();
+  try {
+    const all = everyTool(session.tools);
+    const names = (tools: object) => Object.keys(tools).sort();
+    const read = toolsForBundles(bundlesFor('see my GitHub and suggest optimisations'), all);
+    assert.deepEqual(names(read), [...READ_TOOLS].sort());
+    assert.equal('github_pr_merge' in read, false);
+    assert.equal('github_issue_create' in read, false);
+    assert.equal('github_release_create' in read, false);
+
+    const merge = toolsForBundles(bundlesFor('merge PR 3 on octo/demo'), all);
+    assert.equal('github_pr_merge' in merge, true);
+    assert.equal('github_commit_files' in merge, true);
+    assert.equal('github_issue_create' in merge, false);
+
+    const issue = toolsForBundles(bundlesFor('create an issue for the login bug'), all);
+    assert.equal('github_issue_create' in issue, true);
+    assert.equal('github_pr_merge' in issue, false);
+    assert.equal('github_tag_delete' in issue, false);
+
+    const release = toolsForBundles(bundlesFor('make a release v1.0'), all);
+    assert.equal('github_release_create' in release, true);
+    assert.equal('github_tag_delete' in release, true);
+    assert.equal('github_issue_close' in release, false);
+
+    const mixed = toolsForBundles(bundlesFor('close issue 4 and delete tag v1'), all);
+    assert.equal('github_pr_close' in mixed, true);
+    assert.equal('github_issue_close' in mixed, true);
+    assert.equal('github_tag_delete' in mixed, true);
+    assert.deepEqual(names(mixed), names(all));
+
+    for (const text of ['yes', 'y', 'confirm', '/confirm-action abc123']) {
+      assert.equal(githubChatPattern.test(text), false, text);
+      assert.deepEqual(bundlesFor(text), ['read']);
+    }
+
+    const prompt = systemPrompt(true);
+    const worst = promptTokens(prompt, mixed, GITHUB_HISTORY_LIMIT);
+    const normal = promptTokens(prompt, read, GITHUB_HISTORY_LIMIT);
+    assert.ok(worst < 6000, `worst-case estimate ${worst}`);
+    assert.ok(normal <= worst, `default ${normal} worst ${worst}`);
+  } finally { await session.close(); }
+});
+
 test('dev tools cover every operation and hide the token from the schema and the result', async () => {
   const session = await openTools({
     listRepos: async () => ({ repos: [], token: 'ghp_abcdefghijklmnopqrstuvwxyz0123' }) as never,
@@ -83,6 +147,7 @@ test('dev tools cover every operation and hide the token from the schema and the
     for (const name of names) {
       const tool = session.tools[name as keyof typeof session.tools];
       assert.equal(tool.description.length > 20, true);
+      assert.ok(estimateTokens(tool.description) <= 60, name);
       const shape = (tool.inputSchema as { shape?: Record<string, unknown> } | undefined)?.shape;
       if (shape) assert.equal('token' in shape, false, name);
     }

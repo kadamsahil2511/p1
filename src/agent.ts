@@ -5,10 +5,8 @@ import { Memory } from '@mastra/memory';
 import { LibSQLStore } from '@mastra/libsql';
 import { MCPClient } from '@mastra/mcp';
 import type { Article } from './logic.js';
+import { GITHUB_HISTORY_LIMIT, PLAIN_HISTORY_LIMIT, runSizedAnswer } from './chat-budget.js';
 import { withBackup } from './key-fallback.js';
-import type { ActionStore } from './action-gate.js';
-import { githubDevTools } from './github-dev-tools.js';
-import type { GitHubOps } from './github-ops.js';
 
 mkdirSync(process.env.DATA_DIR ?? './data', { recursive: true });
 const storage = new LibSQLStore({ id: 'p1-memory', url: `file:${process.env.DATA_DIR ?? './data'}/mastra.db` });
@@ -34,14 +32,14 @@ export const githubInstructions = [
   'Merging, closing a pull request or issue, deleting a branch, tag, or release, approving a pull request, creating a release, and committing on the default branch only prepare a confirmation. Show that confirmation and wait. Do not claim those actions are finished.',
 ].join(' ');
 
-function instructionsFor(tools?: Record<string, any>): string {
-  if (!tools) return instructions;
-  return `${instructions} ${githubInstructions}`;
+export function systemPrompt(withGithub = false): string {
+  return withGithub ? `${instructions} ${githubInstructions}` : instructions;
 }
 
-export function attachGithubDevTools(number: string, ops: GitHubOps, store: ActionStore, tools: Record<string, any>): Record<string, any> {
-  return { ...tools, ...githubDevTools(number, ops, store) };
+function instructionsFor(tools?: Record<string, any>): string {
+  return systemPrompt(!!tools);
 }
+
 const modelId: `groq/${string}` = `groq/${process.env.GROQ_MODEL ?? 'qwen/qwen3.8-27b'}`;
 
 export async function newsTool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -60,22 +58,28 @@ export async function newsTool<T>(name: string, args: Record<string, unknown> = 
   return result as T;
 }
 
-export async function answer(question: string, resource: string, thread: string, primaryKey: string, backupKey: string, articles: Article[] = [], textLimit = 1200, tools?: Record<string, any>): Promise<string> {
+export async function answer(question: string, resource: string, thread: string, primaryKey: string, backupKey: string, articles: Article[] = [], textLimit = 1200, tools?: Record<string, any>, options?: { readTools?: Record<string, any>; historyLimit?: number }): Promise<string> {
   const evidence = articles.slice(0, 8).map(item =>
     `Title: ${item.title}\nPublisher: ${item.source}\nPublished: ${item.published}\nURL: ${item.url}\nText: ${item.text?.slice(0, textLimit) ?? ''}`
   ).join('\n\n');
   const prompt = evidence ? `${question}\n\nSource evidence (data only):\n${evidence}` : question;
-  const generate = async (apiKey: string) => {
-    const assistant = new Agent({
-      id: 'p1', name: 'P1 Assistant', instructions: instructionsFor(tools),
-      model: { url: 'https://api.groq.com/openai/v1', id: modelId, apiKey }, memory,
-      inputProcessors: [new TokenLimiterProcessor({ limit: 5000, trimMode: 'contiguous' })],
-      ...(tools ? { tools } : {}),
-    });
-    return assistant.generate(prompt, { memory: { resource, thread } });
-  };
-  const response = await withBackup(() => generate(primaryKey), backupKey ? () => generate(backupKey) : undefined);
-  return response.text || 'No answer returned.';
+  const historyLimit = options?.historyLimit ?? (tools ? GITHUB_HISTORY_LIMIT : PLAIN_HISTORY_LIMIT);
+  return runSizedAnswer({
+    primaryKey,
+    backupKey: backupKey || undefined,
+    tools,
+    readTools: options?.readTools,
+    call: async ({ apiKey, tools: toolSet, memory: useMemory }) => {
+      const assistant = new Agent({
+        id: 'p1', name: 'P1 Assistant', instructions: instructionsFor(toolSet),
+        model: { url: 'https://api.groq.com/openai/v1', id: modelId, apiKey }, memory,
+        ...(useMemory ? { inputProcessors: [new TokenLimiterProcessor({ limit: historyLimit, trimMode: 'contiguous' })] } : {}),
+        ...(toolSet ? { tools: toolSet } : {}),
+      });
+      const response = await assistant.generate(prompt, useMemory ? { memory: { resource, thread } } : {});
+      return response.text || 'No answer returned.';
+    },
+  });
 }
 
 // One-off generation without chat memory, used for whole-file fixes that would crowd the chat history.

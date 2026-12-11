@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { answer, attachGithubDevTools, newsTool, disconnectMcp, clearThread } from './agent.js';
+import { answer, newsTool, disconnectMcp, clearThread } from './agent.js';
 import { runNewsWorkflow, runReviewWorkflow } from './workflow.js';
 import { allowWebRead, evolutionIsOpen, firstLink, formatDigest, isWebhookPath, parseIncoming, selectNew, whatsAppText, looksLikeCode, looksLikeGithubToken, parseRepoTarget, parseReview, redactSecrets, splitWhatsAppText, type Article } from './logic.js';
 import { AccountStore } from './accounts.js';
@@ -11,7 +11,7 @@ import { handleGithubSetup, handleSetup } from './setup-web.js';
 import { applyFix, emptyFixReply, formatDir, githubTools, readRepo, reviewFile, reviewPull, runApply, stageFixCommand, type GitPull } from './codegenius-github.js';
 import { handleGuest } from './guest.js';
 import { ActionStore, parseConfirmation } from './action-gate.js';
-import { confirmPending, githubChatPattern } from './github-dev-tools.js';
+import { bundlesFor, confirmPending, githubChatPattern, githubDevTools, toolsForBundles } from './github-dev-tools.js';
 import { createGitHubOps } from './github-ops.js';
 
 process.umask(0o077);
@@ -213,8 +213,14 @@ async function handle(number: string, text: string): Promise<void> {
     if (!question) return send(number, 'Send a question after /ask.');
     const linked = command === 'chat' && githubChatPattern.test(question) ? await accounts.getGithub(number) : null;
     if (linked) {
-      const tools = attachGithubDevTools(number, createGitHubOps(linked.token), actions, { ...githubTools(number, linked.token, account, accounts), ...prReviewTools(number, linked.token, account, accounts, (repo, pr) => queuePrReview(number, repo, pr, false)) });
-      return send(number, await answer(`${question}\n\n(GitHub is linked as ${linked.login}. You can list their repositories, browse trees, read files, list pull requests, and review them. If they ask to see their GitHub and suggest optimisations, list their repos, pick one or ask which, then read the key files and suggest optimisations. Opening a fix pull request needs /fix and then /apply <id>. A reply of yes only confirms a staged action such as merge, close, delete, approve, release, or a commit on the default branch. It does not apply a pending fix. Merging, closing, deleting, approving, releasing, and committing to the default branch only stage a confirmation. Do not claim those are done.)`, number, account.thread, account.primaryKey, account.backupKey, [], 1200, tools));
+      const all = {
+        ...githubTools(number, linked.token, account, accounts),
+        ...prReviewTools(number, linked.token, account, accounts, (repo, pr) => queuePrReview(number, repo, pr, false)),
+        ...githubDevTools(number, createGitHubOps(linked.token), actions),
+      };
+      const tools = toolsForBundles(bundlesFor(question), all);
+      const readTools = toolsForBundles(['read'], all);
+      return send(number, await answer(question, number, account.thread, account.primaryKey, account.backupKey, [], 1200, tools, { readTools }));
     }
     const link = firstLink(question);
     if (link) {

@@ -252,7 +252,7 @@ test('apply stores the file sha and aborts when the default branch copy changed'
 
 test('chat tools cannot stage a fix', () => {
   const tools = githubTools(number, 'token', keys, memoryFixes());
-  assert.deepEqual(Object.keys(tools).sort(), ['github_read_file', 'github_review_pr']);
+  assert.deepEqual(Object.keys(tools).sort(), ['github_read_file', 'github_review_pr', 'review_code']);
 });
 
 test('an unchanged file and a file over the size cap are not staged', async () => {
