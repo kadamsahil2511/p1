@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { withBackup } from './key-fallback.js';
+import { withBackup } from '../../src/key-fallback.js';
 
 test('uses backup only when the primary model request fails', async () => {
   let used = 0;

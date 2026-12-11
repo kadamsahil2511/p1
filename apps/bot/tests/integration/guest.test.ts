@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
-import { handleGuest, type GuestRun } from './guest.js';
+import { handleGuest, type GuestRun } from '../../src/guest.js';
 
 const mockReply = 'mock-reply';
 const enabled = { GUEST_ENABLED: 'true', GUEST_GROQ_API_KEY: 'guest-secret', GROQ_API_KEY: 'owner-secret' };

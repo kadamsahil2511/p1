@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHmac } from 'node:crypto';
-import { alreadyReviewed, lastReviewedSha, marker, numberPatch, parseFindings, parsePrLink, placeFindings, rightSideLines, ReviewQueue, summaryBody, verifySignature, whatsAppReview, commentBody } from './pr-review-core.js';
+import { alreadyReviewed, lastReviewedSha, marker, numberPatch, parseFindings, parsePrLink, placeFindings, rightSideLines, ReviewQueue, summaryBody, verifySignature, whatsAppReview, commentBody } from '../../src/pr-review-core.js';
 
 test('webhook signatures use HMAC SHA-256 and reject bad or missing headers', () => {
   const body = '{"zen":"ok"}';

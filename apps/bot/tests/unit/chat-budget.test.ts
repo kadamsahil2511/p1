@@ -5,8 +5,8 @@ import {
   allowStep, isSchemaError, remainingTokens,
   TokenMinuteBudget, ToolOutputBudget, capToolResults, estimateTokens, fitChunks, isRequestTooLarge,
   retryAfterSeconds, runSizedAnswer, trimPromptForBudget,
-} from './chat-budget.js';
-import { chunkedFindingPrompts } from './pr-review.js';
+} from '../../src/chat-budget.js';
+import { chunkedFindingPrompts } from '../../src/pr-review.js';
 
 const tooBig = Object.assign(new Error('qwen/qwen3.8-27b ITPM Limit 7000, Requested 9264'), { statusCode: 413, type: 'rate_limit_exceeded' });
 

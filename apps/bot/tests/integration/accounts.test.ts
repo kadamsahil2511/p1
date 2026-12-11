@@ -5,8 +5,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient } from '@libsql/client';
-import { AccountStore } from './accounts.js';
-import { runApply } from './codegenius-github.js';
+import { AccountStore } from '../../src/accounts.js';
+import { runApply } from '../../src/codegenius-github.js';
 
 test('registration requires WhatsApp confirmation and stores separate encrypted keys', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'p1-accounts-'));

@@ -5,10 +5,10 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient } from '@libsql/client';
-import { AccountStore } from './accounts.js';
+import { AccountStore } from '../../src/accounts.js';
 import {
   ActionStore, PENDING_MS, describeGatedAction, handleConfirmation, lineDelta, stageAction, type StagedAction,
-} from './action-gate.js';
+} from '../../src/action-gate.js';
 
 const number = '919876543210';
 const other = '919876543211';

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseIncoming, selectNew, formatDigest, whatsAppText, evolutionIsOpen, isWebhookPath, firstLink, allowWebRead, looksLikeCode, parseReview, guessLanguage, parseRepoTarget, looksLikeGithubToken, diffPreview, parseFixReply, redactSecrets, splitWhatsAppText } from './logic.js';
+import { parseIncoming, selectNew, formatDigest, whatsAppText, evolutionIsOpen, isWebhookPath, firstLink, allowWebRead, looksLikeCode, parseReview, guessLanguage, parseRepoTarget, looksLikeGithubToken, diffPreview, parseFixReply, redactSecrets, splitWhatsAppText } from '../../src/logic.js';
 
 test('finds the first link and removes WhatsApp punctuation around it', () => {
   assert.equal(firstLink('Read this (https://example.com/story?q=1).'), 'https://example.com/story?q=1');

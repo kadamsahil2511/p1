@@ -4,14 +4,14 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ActionStore } from './action-gate.js';
-import { githubInstructions, systemPrompt } from './agent.js';
-import { STEP_INPUT_CAP, estimateTokens, promptTokens } from './chat-budget.js';
-import { githubTools } from './codegenius-github.js';
-import { OWNER_REPO, optionalRepo, resetRepoMemory, resolveRepo } from './github-fields.js';
-import { bundlesFor, confirmPending, githubChatPattern, githubDevTools, githubStillActive, performStaged, planGithubRoute, READ_TOOLS, rememberGithubTurn, toolsForBundles } from './github-dev-tools.js';
-import type { GitHubOps } from './github-ops.js';
-import { prReviewTools, type WatchStore } from './pr-review.js';
+import { ActionStore } from '../../src/action-gate.js';
+import { githubInstructions, systemPrompt } from '../../src/agent.js';
+import { STEP_INPUT_CAP, estimateTokens, promptTokens } from '../../src/chat-budget.js';
+import { githubTools } from '../../src/codegenius-github.js';
+import { OWNER_REPO, optionalRepo, resetRepoMemory, resolveRepo } from '../../src/github-fields.js';
+import { bundlesFor, confirmPending, githubChatPattern, githubDevTools, githubStillActive, performStaged, planGithubRoute, READ_TOOLS, rememberGithubTurn, toolsForBundles } from '../../src/github-dev-tools.js';
+import type { GitHubOps } from '../../src/github-ops.js';
+import { prReviewTools, type WatchStore } from '../../src/pr-review.js';
 
 const number = '919876543210';
 

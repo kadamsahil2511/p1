@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createGitHubOps, ghOps, type GitHubOps, type OpsCaller } from './github-ops.js';
+import { createGitHubOps, ghOps, type GitHubOps, type OpsCaller } from '../../src/github-ops.js';
 
 const ops: [keyof GitHubOps, string, Record<string, unknown> | undefined][] = [
   ['commitFiles', 'commit_files', { repo: 'octo/demo', branch: 'feature', message: 'wip', files: [{ path: 'a.txt', content: 'hi' }] }],

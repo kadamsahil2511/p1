@@ -6,15 +6,16 @@ import { LibSQLStore } from '@mastra/libsql';
 import { MCPClient } from '@mastra/mcp';
 import type { Article } from './logic.js';
 import { FAILED_REPLY, GITHUB_HISTORY_LIMIT, MAX_TOOL_STEPS, PLAIN_HISTORY_LIMIT, REVIEW_CALL_LIMIT, SCHEMA_HINT, STEP_INPUT_CAP, TOOL_TURN_TOKENS, allowStep, capToolResults, estimateTokens, fallbackModelList, historyTrimProcessor, isBudgetStop, minuteBudget, primaryModelName, promptTokens, remainingTokens, runSizedAnswer, schemaTokens, type ModelCall } from './chat-budget.js';
+import { dataDir, mcpServerPath, pythonBin } from './paths.js';
 
-mkdirSync(process.env.DATA_DIR ?? './data', { recursive: true });
-const storage = new LibSQLStore({ id: 'p1-memory', url: `file:${process.env.DATA_DIR ?? './data'}/mastra.db` });
+mkdirSync(dataDir(), { recursive: true });
+const storage = new LibSQLStore({ id: 'p1-memory', url: `file:${dataDir()}/mastra.db` });
 const memory = new Memory({ storage, options: { lastMessages: 20 } });
 const mcp = new MCPClient({
   id: 'p1-client',
   servers: { news: {
-    command: process.env.PYTHON_BIN ?? '.venv/bin/python',
-    args: ['mcp_server.py'],
+    command: pythonBin(),
+    args: [mcpServerPath()],
     env: {
       P1_API_URL: process.env.P1_API_URL ?? 'http://127.0.0.1:8765',
       P1_API_TOKEN: process.env.P1_API_TOKEN ?? '',

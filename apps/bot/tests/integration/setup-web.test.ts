@@ -5,8 +5,8 @@ import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AccountStore } from './accounts.js';
-import { handleSetup } from './setup-web.js';
+import { AccountStore } from '../../src/accounts.js';
+import { handleSetup } from '../../src/setup-web.js';
 
 test('setup link becomes a secure cookie; keys are checked and confirmed in WhatsApp', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'p1-setup-'));

@@ -13,12 +13,13 @@ import { handleGuest } from './guest.js';
 import { ActionStore, parseConfirmation } from './action-gate.js';
 import { bundlesFor, confirmPending, githubDevTools, githubStillActive, planGithubRoute, rememberGithubTurn, toolsForBundles } from './github-dev-tools.js';
 import { createGitHubOps } from './github-ops.js';
+import { dataDir as runtimeDataDir } from './paths.js';
 
 process.umask(0o077);
 const required = ['GROQ_API_KEY', 'ACCOUNT_ENCRYPTION_KEY', 'SETUP_BASE_URL', 'P1_API_TOKEN', 'EVOLUTION_API_KEY', 'EVOLUTION_INSTANCE', 'WHATSAPP_OWNER_NUMBER', 'WEBHOOK_SECRET'];
 for (const key of required) if (!process.env[key]) throw new Error(`Set ${key} in .env`);
 const owner = process.env.WHATSAPP_OWNER_NUMBER!.replace(/\D/g, '');
-const dataDir = process.env.DATA_DIR ?? './data';
+const dataDir = runtimeDataDir();
 await mkdir(dataDir, { recursive: true });
 const statePath = `${dataDir}/bot-state.json`;
 type State = { thread: string; lastActive: number; delivered: { url: string; title: string }[]; handled: string[]; lastSchedule: string };

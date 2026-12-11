@@ -3,8 +3,8 @@ import test from 'node:test';
 import {
   applyFix, emptyFixReply, githubTools, oneLineSummary, parseFixCommand, pendingSha, prepareFix, runApply, stageFixCommand, STALE_FIX, storePending,
   type GitFile, type PendingFix,
-} from './codegenius-github.js';
-import { assessFixDiff, clipUserText, FIX_TOO_LARGE, parseReview, redactSecrets } from './logic.js';
+} from '../../src/codegenius-github.js';
+import { assessFixDiff, clipUserText, FIX_TOO_LARGE, parseReview, redactSecrets } from '../../src/logic.js';
 
 async function peek(fixes: { peekFix?: (number?: string, now?: number) => Promise<PendingFix | null> }): Promise<PendingFix | null> {
   if (!fixes.peekFix) throw new Error('expected peek');
